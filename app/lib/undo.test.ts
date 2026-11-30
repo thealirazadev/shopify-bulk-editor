@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { computeItem } from "./edit-set";
 import type { EditSet, ProductState } from "./edit-set";
-import { computeInverseItems, latestUndoableJobId, undoEligibility } from "./undo";
+import { computeInverseItems, createUndoJob, latestUndoableJobId, undoEligibility } from "./undo";
 import type { AppliedItem, UndoItem, UndoJobFacts } from "./undo";
 
 import { setupTestDb } from "~/worker/test-db";
@@ -277,5 +277,109 @@ describe("latestUndoableJobId", () => {
     // A later completed-but-all-skipped job (0 applied) must not shadow it either.
     await job({ shop, successCount: 0, finishedAt: new Date("2026-03-01T00:00:00Z") });
     expect(await latestUndoableJobId(db, shop)).toBe(applied.id);
+  });
+});
+
+describe("createUndoJob", () => {
+  let db: PrismaClient;
+  let cleanup: () => Promise<void>;
+  const shop = "undo-create.myshopify.com";
+
+  const inverse: UndoItem[] = [
+    {
+      productGid: "gid://p/1",
+      productTitle: "One",
+      before: { status: "DRAFT" },
+      after: { status: "ACTIVE" },
+    },
+    {
+      productGid: "gid://p/2",
+      productTitle: "Two",
+      before: { status: "DRAFT" },
+      after: { status: "ACTIVE" },
+    },
+  ];
+
+  beforeAll(async () => {
+    const setup = await setupTestDb();
+    db = setup.db;
+    cleanup = setup.cleanup;
+  });
+
+  afterAll(async () => {
+    await cleanup();
+  });
+
+  async function original() {
+    return db.job.create({
+      data: {
+        shop,
+        type: "edit",
+        status: "completed",
+        totalItems: 2,
+        successCount: 2,
+        finishedAt: new Date(),
+      },
+    });
+  }
+
+  it("stages the undo job together with its inverse items", async () => {
+    const job = await original();
+    const result = await createUndoJob(db, shop, job.id, inverse);
+    expect(result.kind).toBe("created");
+
+    const undo = await db.job.findUnique({
+      where: { id: result.jobId },
+      include: { items: { orderBy: { productGid: "asc" } } },
+    });
+    expect(undo).toMatchObject({
+      shop,
+      type: "undo",
+      status: "staged",
+      undoOfJobId: job.id,
+      totalItems: 2,
+    });
+    expect(undo?.items.map((item) => item.status)).toEqual(["pending", "pending"]);
+    expect(JSON.parse(undo?.items[0].afterJson ?? "{}")).toEqual({ status: "ACTIVE" });
+  });
+
+  it("returns an undo that is still staged instead of creating a second one", async () => {
+    const job = await original();
+    const first = await createUndoJob(db, shop, job.id, inverse);
+    const second = await createUndoJob(db, shop, job.id, inverse);
+
+    expect(second).toEqual({ kind: "pending", jobId: first.jobId, status: "staged" });
+    expect(await db.job.count({ where: { type: "undo", undoOfJobId: job.id } })).toBe(1);
+  });
+
+  it.each(["discarded", "failed", "canceled"])(
+    "lets the job be undone again after an earlier undo was %s",
+    async (endedAs) => {
+      const job = await original();
+      const first = await createUndoJob(db, shop, job.id, inverse);
+      await db.job.update({ where: { id: first.jobId }, data: { status: endedAs } });
+
+      const retry = await createUndoJob(db, shop, job.id, inverse);
+      expect(retry.kind).toBe("created");
+      expect(retry.jobId).not.toBe(first.jobId);
+
+      const released = await db.job.findUnique({ where: { id: first.jobId } });
+      expect(released?.status).toBe(endedAs);
+      expect(released?.undoOfJobId).toBeNull();
+      const current = await db.job.findUnique({ where: { id: retry.jobId } });
+      expect(current?.undoOfJobId).toBe(job.id);
+    },
+  );
+
+  it("does not release an undo of the same job id from another shop", async () => {
+    const job = await original();
+    // Same original id, different shop: a forged or mistaken request must not
+    // touch it, and the unique constraint still rejects a duplicate link.
+    await db.job.create({
+      data: { shop: "other.myshopify.com", type: "undo", status: "discarded", undoOfJobId: job.id },
+    });
+    await expect(createUndoJob(db, shop, job.id, inverse)).rejects.toThrow();
+    const other = await db.job.findFirst({ where: { shop: "other.myshopify.com" } });
+    expect(other?.undoOfJobId).toBe(job.id);
   });
 });
