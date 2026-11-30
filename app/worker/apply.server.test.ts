@@ -433,4 +433,94 @@ describe("runApply (cancel)", () => {
     expect(finished?.successCount).toBe(1);
     expect(finished?.processedCount).toBe(1);
   });
+
+  describe("products with more variants than one page", () => {
+    const productGid = "gid://p/big";
+    const live = Array.from({ length: 300 }, (_, index) => ({
+      id: `gid://v/big-${index}`,
+      price: "10.00",
+    }));
+
+    function page(offset: number, size: number) {
+      const next = offset + size < live.length;
+      return {
+        edges: live.slice(offset, offset + size).map((node) => ({ node })),
+        pageInfo: { hasNextPage: next, endCursor: next ? String(offset + size) : null },
+      };
+    }
+
+    // ApplyRead serves the first 250 variants; the rest come from
+    // ProductVariantsPage. `priceCalls` records each price mutation's size,
+    // and `failSecondChunk` makes the second one return a userError.
+    function pagedAdmin(failSecondChunk = false) {
+      const priceCalls: number[] = [];
+      const admin: WorkerAdmin = {
+        graphql: async (query, options) => {
+          const vars = (options?.variables ?? {}) as Record<string, unknown>;
+          let data: Record<string, unknown> = {};
+          if (query.includes("ApplyRead")) {
+            data = { node: { id: productGid, status: "ACTIVE", variants: page(0, 250) } };
+          } else if (query.includes("ProductVariantsPage")) {
+            data = { node: { variants: page(Number(vars.after), Number(vars.first)) } };
+          } else if (query.includes("UpdateVariantPrices")) {
+            const variants = vars.variants as unknown[];
+            priceCalls.push(variants.length);
+            const userErrors =
+              failSecondChunk && priceCalls.length === 2
+                ? [{ field: ["variants"], message: "Price is invalid." }]
+                : [];
+            data = { productVariantsBulkUpdate: { productVariants: [], userErrors } };
+          }
+          const body: GraphQLBody = { data, ...COST };
+          return { json: async () => body };
+        },
+      };
+      return { admin, priceCalls };
+    }
+
+    async function seedBigItem(jobId: string) {
+      return db.jobItem.create({
+        data: {
+          jobId,
+          productGid,
+          productTitle: "Big",
+          status: "pending",
+          beforeJson: JSON.stringify({ variants: live }),
+          afterJson: JSON.stringify({
+            variants: live.map((variant) => ({ id: variant.id, price: "12.00" })),
+          }),
+        },
+      });
+    }
+
+    it("does not mistake variants past the first read page for deleted ones", async () => {
+      const job = await db.job.create({
+        data: { shop: "test.myshopify.com", type: "edit", status: "queued", totalItems: 1 },
+      });
+      const item = await seedBigItem(job.id);
+      const { admin, priceCalls } = pagedAdmin();
+
+      await runApply(job, admin, createThrottler());
+
+      expect((await db.jobItem.findUnique({ where: { id: item.id } }))?.status).toBe("applied");
+      // Array inputs are capped at 250, so 300 prices go in two mutations.
+      expect(priceCalls).toEqual([250, 50]);
+    });
+
+    it("reports how many variants were written when a later chunk fails", async () => {
+      const job = await db.job.create({
+        data: { shop: "test.myshopify.com", type: "edit", status: "queued", totalItems: 1 },
+      });
+      const item = await seedBigItem(job.id);
+      const { admin } = pagedAdmin(true);
+
+      await runApply(job, admin, createThrottler());
+
+      const failed = await db.jobItem.findUnique({ where: { id: item.id } });
+      expect(failed?.status).toBe("failed");
+      expect(failed?.message).toBe(
+        "price: Price is invalid. (already applied: price (250 of 300 variants))",
+      );
+    });
+  });
 });
