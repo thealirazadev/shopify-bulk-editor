@@ -319,4 +319,92 @@ describe("parseImportCsv", () => {
     expect(result.products[0].status).toBe("ACTIVE");
     expect(result.products[0].variants).toHaveLength(2);
   });
+
+  it("rejects ids that are not product and variant GIDs, row by row", () => {
+    const csv = [
+      header,
+      "123,gid://shopify/ProductVariant/11,Shirt,ACTIVE,sale,10.00",
+      "gid://shopify/ProductVariant/21,gid://shopify/ProductVariant/21,Hat,ACTIVE,sale,10.00",
+      "gid://shopify/Product/3,33,Cap,ACTIVE,sale,10.00",
+      "gid://shopify/Product/4,gid://shopify/ProductVariant/41,Scarf,ACTIVE,sale,10.00",
+    ].join("\n");
+    const result = parseImportCsv(csv);
+    expect(result.ok).toBe(true);
+    expect(result.products.map((product) => product.productGid)).toEqual([
+      "gid://shopify/Product/4",
+    ]);
+    expect(result.invalidRows.map((row) => row.message)).toEqual([
+      'row 1, column product_id: "123" is not a product ID like gid://shopify/Product/123',
+      'row 2, column product_id: "gid://shopify/ProductVariant/21" is not a product ID like gid://shopify/Product/123',
+      'row 3, column variant_id: "33" is not a variant ID like gid://shopify/ProductVariant/123',
+    ]);
+  });
+
+  it("collapses a repeated variant row that agrees with the first", () => {
+    const csv = [
+      header,
+      "gid://shopify/Product/1,gid://shopify/ProductVariant/11,Shirt,ACTIVE,sale,10.00",
+      "gid://shopify/Product/1,gid://shopify/ProductVariant/11,Shirt,ACTIVE,sale,10.00",
+    ].join("\n");
+    const result = parseImportCsv(csv);
+    expect(result.invalidRows).toHaveLength(0);
+    expect(result.products[0].variants).toEqual([
+      { variantId: "gid://shopify/ProductVariant/11", price: "10.00" },
+    ]);
+  });
+
+  it("flags a repeated variant with a different price on the later row", () => {
+    const csv = [
+      header,
+      "gid://shopify/Product/1,gid://shopify/ProductVariant/11,Shirt,ACTIVE,sale,10.00",
+      "gid://shopify/Product/1,gid://shopify/ProductVariant/12,Shirt,ACTIVE,sale,11.00",
+      "gid://shopify/Product/1,gid://shopify/ProductVariant/11,Shirt,ACTIVE,sale,12.00",
+    ].join("\n");
+    const result = parseImportCsv(csv);
+    expect(result.invalidRows).toHaveLength(1);
+    expect(result.invalidRows[0]).toMatchObject({
+      csvRow: 3,
+      message: "row 3, column price: conflicts with row 1",
+    });
+    expect(result.products[0].variants.map((variant) => variant.price)).toEqual(["10.00", "11.00"]);
+  });
+
+  it("takes a repeated variant's price when the first row left it blank", () => {
+    const csv = [
+      header,
+      "gid://shopify/Product/1,gid://shopify/ProductVariant/11,Shirt,ACTIVE,sale,",
+      "gid://shopify/Product/1,gid://shopify/ProductVariant/11,Shirt,ACTIVE,sale,12.00",
+      "gid://shopify/Product/1,gid://shopify/ProductVariant/11,Shirt,ACTIVE,sale,13.00",
+    ].join("\n");
+    const result = parseImportCsv(csv);
+    expect(result.products[0].variants).toEqual([
+      { variantId: "gid://shopify/ProductVariant/11", price: "12.00" },
+    ]);
+    expect(result.invalidRows[0].message).toBe("row 3, column price: conflicts with row 1");
+  });
+
+  it("flags a variant listed under two different products", () => {
+    const csv = [
+      header,
+      "gid://shopify/Product/1,gid://shopify/ProductVariant/11,Shirt,ACTIVE,sale,10.00",
+      "gid://shopify/Product/2,gid://shopify/ProductVariant/11,Hat,ACTIVE,sale,10.00",
+    ].join("\n");
+    const result = parseImportCsv(csv);
+    expect(result.products).toHaveLength(1);
+    expect(result.invalidRows[0].message).toBe(
+      "row 2, column product_id: variant is listed under another product in row 1",
+    );
+  });
+
+  it("compares product tags as a set and drops repeated tags", () => {
+    const csv = [
+      header,
+      'gid://shopify/Product/1,gid://shopify/ProductVariant/11,Shirt,ACTIVE,"sale, new, sale",10.00',
+      'gid://shopify/Product/1,gid://shopify/ProductVariant/12,Shirt,ACTIVE,"new, sale",14.00',
+    ].join("\n");
+    const result = parseImportCsv(csv);
+    expect(result.invalidRows).toHaveLength(0);
+    expect(result.products[0].tags).toEqual(["sale", "new"]);
+    expect(result.products[0].variants).toHaveLength(2);
+  });
 });
