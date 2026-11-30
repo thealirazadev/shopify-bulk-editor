@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { applyTagOp, computeItem, roundHalfUp2, validateEditSet } from "./edit-set";
+import {
+  applyTagOp,
+  computeItem,
+  resolveTagChange,
+  roundHalfUp2,
+  validateEditSet,
+} from "./edit-set";
 import type { EditSet, ProductState } from "./edit-set";
 
 function state(overrides: Partial<ProductState> = {}): ProductState {
@@ -278,5 +284,58 @@ describe("computeItem status and metafield", () => {
     );
     expect(result.before.metafield?.value).toBeNull();
     expect(result.after.metafield?.value).toBe("New");
+  });
+});
+
+describe("resolveTagChange", () => {
+  it("keeps a planned add when the live product still lacks the tag", () => {
+    const change = resolveTagChange(
+      { list: ["summer"], delta: ["sale"] },
+      { list: ["summer", "sale"], delta: ["sale"] },
+      ["summer", "vip"],
+    );
+    expect(change.add).toEqual(["sale"]);
+    expect(change.remove).toEqual([]);
+    expect(change.before).toEqual({ list: ["summer", "vip"], delta: ["sale"], resolved: true });
+    expect(change.after).toEqual({
+      list: ["summer", "vip", "sale"],
+      delta: ["sale"],
+      resolved: true,
+    });
+  });
+
+  it("drops a planned add that is already live", () => {
+    const change = resolveTagChange(
+      { list: [], delta: ["sale"] },
+      { list: ["sale"], delta: ["sale"] },
+      ["sale"],
+    );
+    expect(change.add).toEqual([]);
+    expect(change.after.list).toEqual(["sale"]);
+    expect(change.after.delta).toEqual([]);
+  });
+
+  it("drops a planned remove whose tag is already gone", () => {
+    const change = resolveTagChange(
+      { list: ["old"], delta: ["old"] },
+      { list: [], delta: ["old"] },
+      ["new"],
+    );
+    expect(change.remove).toEqual([]);
+    expect(change.before.list).toEqual(["new"]);
+    expect(change.after.list).toEqual(["new"]);
+  });
+
+  it("resolves an import's absolute list as a diff, keeping tags added since staging", () => {
+    // Imports store delta [] and the file's full list as the after-value.
+    const change = resolveTagChange(
+      { list: ["a", "b"], delta: [] },
+      { list: ["b", "c"], delta: [] },
+      ["a", "b", "late"],
+    );
+    expect(change.add).toEqual(["c"]);
+    expect(change.remove).toEqual(["a"]);
+    expect(change.after.list).toEqual(["b", "late", "c"]);
+    expect(change.before.delta).toEqual(["c", "a"]);
   });
 });

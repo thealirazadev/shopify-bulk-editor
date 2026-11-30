@@ -200,6 +200,10 @@ export interface VariantPrice {
 export interface TagSnapshot {
   list: string[];
   delta: string[];
+  // Set by the worker once the change was resolved against the product's live
+  // tags at apply time; `list` and `delta` then describe what the job actually
+  // wrote rather than what the preview planned (see resolveTagChange).
+  resolved?: boolean;
 }
 
 export interface MetafieldSnapshot {
@@ -257,6 +261,42 @@ export function applyTagOp(current: string[], op: "add" | "remove", tag: string)
   }
   if (!current.includes(tag)) return { list: current, delta: [] };
   return { list: current.filter((entry) => entry !== tag), delta: [tag] };
+}
+
+export interface ResolvedTagChange {
+  before: TagSnapshot;
+  after: TagSnapshot;
+  add: string[];
+  remove: string[];
+}
+
+// Resolve a staged tag change against the product's live tags at apply time.
+//
+// The staged snapshots hold the tag list as it was at preview time, and tags
+// are never stale-checked, so the planned delta can be out of date by the time
+// the job runs: a tag the edit adds may already have been added (by the
+// merchant, or by another job staged from the same state), and a tag it removes
+// may already be gone. Writing the planned delta is harmless because tagsAdd
+// and tagsRemove are idempotent, but recording it would make undo remove a tag
+// this job never added (or restore one it never removed). Only the part of the
+// plan that still changes the live list is kept, and the returned snapshots
+// are what the item should store for undo.
+export function resolveTagChange(
+  before: TagSnapshot,
+  after: TagSnapshot,
+  live: string[],
+): ResolvedTagChange {
+  const liveSet = new Set(live);
+  const add = after.list.filter((tag) => !before.list.includes(tag) && !liveSet.has(tag));
+  const remove = before.list.filter((tag) => !after.list.includes(tag) && liveSet.has(tag));
+  const next = [...live.filter((tag) => !remove.includes(tag)), ...add];
+  const delta = [...add, ...remove];
+  return {
+    before: { list: [...live], delta, resolved: true },
+    after: { list: next, delta, resolved: true },
+    add,
+    remove,
+  };
 }
 
 // Compute a product's before/after snapshot for an edit set. Absolute values
