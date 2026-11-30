@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { setupTestDb } from "./test-db";
 import { createThrottler } from "./throttle.server";
 import type { GraphQLBody, WorkerAdmin } from "./throttle.server";
+import { PRODUCTS_PER_PAGE, VARIANTS_PER_NODE, VARIANTS_PER_PRODUCT } from "./variants.server";
 
 let db: PrismaClient;
 let cleanup: () => Promise<void>;
@@ -25,32 +26,86 @@ const COST = {
   },
 };
 
-function nodesAdmin(products: LiveProduct[]): WorkerAdmin {
-  const byId = new Map(products.map((product) => [product.id, product]));
+// A variants connection page starting at `offset`, as Shopify pages it.
+function variantPage(product: LiveProduct, offset: number, size: number) {
+  const slice = product.variants.slice(offset, offset + size);
+  const next = offset + size < product.variants.length;
   return {
+    edges: slice.map((variant) => ({ node: variant })),
+    pageInfo: { hasNextPage: next, endCursor: next ? String(offset + size) : null },
+  };
+}
+
+function productNode(product: LiveProduct) {
+  return {
+    id: product.id,
+    title: product.title,
+    status: product.status,
+    tags: product.tags,
+    variants: variantPage(product, 0, VARIANTS_PER_PRODUCT),
+    metafield: null,
+  };
+}
+
+// Mock admin for StageByIds, StageByQuery (no filtering) and the follow-up
+// ProductVariantsPage reads. `otherNodes` are ids of non-product objects,
+// which `nodes(ids:)` returns as an empty object. `calls` records every query
+// name with its page-size variable.
+function nodesAdmin(products: LiveProduct[], otherNodes: string[] = []) {
+  const byId = new Map(products.map((product) => [product.id, product]));
+  const calls: string[] = [];
+  const admin: WorkerAdmin = {
     graphql: async (query, options) => {
-      const vars = (options?.variables ?? {}) as { ids?: string[] };
+      const vars = (options?.variables ?? {}) as {
+        ids?: string[];
+        id?: string;
+        first?: number;
+        after?: string | null;
+      };
       let data: Record<string, unknown> = {};
       if (query.includes("StageByIds")) {
+        calls.push(`StageByIds:${vars.ids?.length}`);
         data = {
           nodes: (vars.ids ?? []).map((id) => {
+            if (otherNodes.includes(id)) return {};
             const product = byId.get(id);
-            if (!product) return null;
-            return {
-              id: product.id,
-              title: product.title,
-              status: product.status,
-              tags: product.tags,
-              variants: { edges: product.variants.map((variant) => ({ node: variant })) },
-              metafield: null,
-            };
+            return product ? productNode(product) : null;
           }),
+        };
+      } else if (query.includes("StageByQuery")) {
+        calls.push(`StageByQuery:${vars.first}`);
+        const start = Number(vars.after ?? 0);
+        const size = vars.first ?? 0;
+        const next = start + size < products.length;
+        data = {
+          products: {
+            edges: products.slice(start, start + size).map((product) => ({
+              node: productNode(product),
+            })),
+            pageInfo: { hasNextPage: next, endCursor: next ? String(start + size) : null },
+          },
+        };
+      } else if (query.includes("ProductVariantsPage")) {
+        calls.push(`ProductVariantsPage:${vars.first}`);
+        const product = byId.get(String(vars.id));
+        data = {
+          node: product
+            ? { variants: variantPage(product, Number(vars.after), vars.first ?? 0) }
+            : null,
         };
       }
       const body: GraphQLBody = { data, ...COST };
       return { json: async () => body };
     },
   };
+  return Object.assign(admin, { calls });
+}
+
+function manyVariants(productNumber: number, count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    id: `gid://v/${productNumber}-${index}`,
+    price: "10.00",
+  }));
 }
 
 beforeAll(async () => {
@@ -111,6 +166,90 @@ describe("runStaging (edit)", () => {
     expect(before1.variants[0].price).toBe("10.00");
     expect(items[0].status).toBe("pending");
   });
+
+  it("stages every variant of a product with more than one page of them", async () => {
+    const job = await db.job.create({
+      data: {
+        shop: "test.myshopify.com",
+        type: "edit",
+        status: "staging",
+        editSetJson: JSON.stringify({
+          operations: [{ field: "price", op: "set", value: "15.00" }],
+        }),
+        selectionJson: JSON.stringify({ mode: "explicit", productIds: ["gid://p/big"] }),
+      },
+    });
+    const admin = nodesAdmin([
+      {
+        id: "gid://p/big",
+        title: "Big",
+        status: "ACTIVE",
+        tags: [],
+        variants: manyVariants(1, 300),
+      },
+    ]);
+
+    await runStaging(job, admin, createThrottler());
+
+    const [item] = await db.jobItem.findMany({ where: { jobId: job.id } });
+    const before = JSON.parse(item.beforeJson ?? "{}");
+    const after = JSON.parse(item.afterJson ?? "{}");
+    expect(before.variants).toHaveLength(300);
+    expect(after.variants).toHaveLength(300);
+    expect(after.variants[299]).toEqual({ id: "gid://v/1-299", price: "15.00" });
+    // 25 on the first page, then 250 and 25 from the follow-up pages.
+    expect(admin.calls).toEqual([
+      "StageByIds:1",
+      `ProductVariantsPage:${VARIANTS_PER_NODE}`,
+      `ProductVariantsPage:${VARIANTS_PER_NODE}`,
+    ]);
+  });
+
+  it("pages filter selections and id chunks at the cost-safe size", async () => {
+    const products = Array.from({ length: 30 }, (_, index) => ({
+      id: `gid://p/q${String(index).padStart(2, "0")}`,
+      title: `Q${index}`,
+      status: "ACTIVE",
+      tags: [],
+      variants: manyVariants(index, 1),
+    }));
+    const byFilter = await db.job.create({
+      data: {
+        shop: "test.myshopify.com",
+        type: "edit",
+        status: "staging",
+        editSetJson: JSON.stringify({
+          operations: [{ field: "status", op: "set", value: "DRAFT" }],
+        }),
+        selectionJson: JSON.stringify({ mode: "filter", filter: {} }),
+      },
+    });
+    const filterAdmin = nodesAdmin(products);
+    await runStaging(byFilter, filterAdmin, createThrottler());
+    expect(filterAdmin.calls).toEqual([
+      `StageByQuery:${PRODUCTS_PER_PAGE}`,
+      `StageByQuery:${PRODUCTS_PER_PAGE}`,
+    ]);
+    expect(await db.jobItem.count({ where: { jobId: byFilter.id } })).toBe(30);
+
+    const byIds = await db.job.create({
+      data: {
+        shop: "test.myshopify.com",
+        type: "edit",
+        status: "staging",
+        editSetJson: JSON.stringify({
+          operations: [{ field: "status", op: "set", value: "DRAFT" }],
+        }),
+        selectionJson: JSON.stringify({
+          mode: "explicit",
+          productIds: products.map((product) => product.id),
+        }),
+      },
+    });
+    const idsAdmin = nodesAdmin(products);
+    await runStaging(byIds, idsAdmin, createThrottler());
+    expect(idsAdmin.calls).toEqual([`StageByIds:${PRODUCTS_PER_PAGE}`, "StageByIds:5"]);
+  });
 });
 
 describe("runStaging (csv_import)", () => {
@@ -162,6 +301,74 @@ describe("runStaging (csv_import)", () => {
     const same = await db.jobItem.findFirst({ where: { jobId: job.id, productGid: "gid://p/11" } });
     expect(change?.status).toBe("pending");
     expect(same?.status).toBe("skipped_unchanged");
+    expect((await db.job.findUnique({ where: { id: job.id } }))?.status).toBe("staged");
+  });
+
+  it("captures before-prices for variants past the first page", async () => {
+    const job = await db.job.create({
+      data: { shop: "test.myshopify.com", type: "csv_import", status: "staging" },
+    });
+    await db.jobItem.create({
+      data: {
+        jobId: job.id,
+        productGid: "gid://p/20",
+        productTitle: "Big",
+        status: "pending",
+        afterJson: JSON.stringify({ variants: [{ id: "gid://v/20-120", price: "12.00" }] }),
+      },
+    });
+    const admin = nodesAdmin([
+      {
+        id: "gid://p/20",
+        title: "Big",
+        status: "ACTIVE",
+        tags: [],
+        variants: manyVariants(20, 150),
+      },
+    ]);
+
+    await runStaging(job, admin, createThrottler());
+
+    const item = await db.jobItem.findFirst({ where: { jobId: job.id } });
+    expect(item?.status).toBe("pending");
+    expect(JSON.parse(item?.beforeJson ?? "{}").variants).toEqual([
+      { id: "gid://v/20-120", price: "10.00" },
+    ]);
+  });
+
+  it("marks a row whose id is not a product as invalid instead of failing the job", async () => {
+    const job = await db.job.create({
+      data: { shop: "test.myshopify.com", type: "csv_import", status: "staging" },
+    });
+    await db.jobItem.createMany({
+      data: [
+        {
+          jobId: job.id,
+          productGid: "gid://shopify/ProductVariant/30",
+          productTitle: "Wrong column",
+          status: "pending",
+          afterJson: JSON.stringify({ status: "DRAFT" }),
+        },
+        {
+          jobId: job.id,
+          productGid: "gid://p/31",
+          productTitle: "Fine",
+          status: "pending",
+          afterJson: JSON.stringify({ status: "DRAFT" }),
+        },
+      ],
+    });
+    const admin = nodesAdmin(
+      [{ id: "gid://p/31", title: "Fine", status: "ACTIVE", tags: [], variants: [] }],
+      ["gid://shopify/ProductVariant/30"],
+    );
+
+    await runStaging(job, admin, createThrottler());
+
+    const wrong = await db.jobItem.findFirst({
+      where: { jobId: job.id, productGid: "gid://shopify/ProductVariant/30" },
+    });
+    expect(wrong?.status).toBe("invalid");
     expect((await db.job.findUnique({ where: { id: job.id } }))?.status).toBe("staged");
   });
 });
