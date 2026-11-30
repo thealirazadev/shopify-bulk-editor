@@ -34,6 +34,7 @@ import db from "~/db.server";
 import { validateEditSet } from "~/lib/edit-set";
 import type { EditOperation, Snapshot } from "~/lib/edit-set";
 import { apiError, newRequestId } from "~/lib/errors";
+import { markQueued, markStaging } from "~/lib/job-transitions.server";
 import type { Selection } from "~/lib/jobs";
 import { listEditSets, saveEditSet } from "~/lib/saved-edit-set";
 import { logger } from "~/lib/logger.server";
@@ -256,16 +257,8 @@ export async function action({ request, params }: ActionFunctionArgs) {
         return json({ ok: false as const, errors: parsed.errors }, { status: 400 });
       }
 
-      const updated = await db.job.updateMany({
-        where: { id: job.id, shop: session.shop, status: { in: ["draft", "staged"] } },
-        data: {
-          editSetJson: JSON.stringify(parsed.editSet),
-          status: "staging",
-          errorCode: null,
-          errorMessage: null,
-        },
-      });
-      if (updated.count === 0) {
+      const staged = await markStaging(session.shop, job.id, JSON.stringify(parsed.editSet));
+      if (!staged) {
         return json(
           {
             ok: false as const,
@@ -278,11 +271,8 @@ export async function action({ request, params }: ActionFunctionArgs) {
     }
 
     if (intent === "apply") {
-      const updated = await db.job.updateMany({
-        where: { id: job.id, shop: session.shop, status: "staged" },
-        data: { status: "queued" },
-      });
-      if (updated.count === 0) {
+      const queued = await markQueued(session.shop, job.id);
+      if (!queued) {
         return json(
           {
             ok: false as const,
