@@ -4,6 +4,7 @@ import { runGraphql } from "./throttle.server";
 import type { Throttler, WorkerAdmin } from "./throttle.server";
 
 import db from "~/db.server";
+import { resolveTagChange } from "~/lib/edit-set";
 import type { Snapshot } from "~/lib/edit-set";
 import { logger } from "~/lib/logger.server";
 
@@ -12,6 +13,7 @@ const APPLY_READ = `#graphql
     node(id: $id) {
       ... on Product {
         id
+        tags
         status
         variants(first: 100) { edges { node { id price } } }
         metafield(namespace: $ns, key: $key) @include(if: $wantMetafield) { value }
@@ -70,6 +72,7 @@ interface UserError {
 interface ApplyReadNode {
   node: {
     id: string;
+    tags: string[];
     status: string;
     variants: { edges: { node: { id: string; price: string } }[] };
     metafield: { value: string } | null;
@@ -174,8 +177,31 @@ async function applyItem(
     }
 
     if (after.tags && before.tags) {
-      const added = after.tags.list.filter((entry) => !before.tags!.list.includes(entry));
-      const removed = before.tags.list.filter((entry) => !after.tags!.list.includes(entry));
+      // Resolve the planned delta against the live tags once, and store the
+      // result before writing so undo inverts only what this job changes. A
+      // resumed item reuses the stored resolution: its writes may already have
+      // landed, and re-resolving would then record an empty delta.
+      let added: string[];
+      let removed: string[];
+      if (before.tags.resolved) {
+        added = after.tags.list.filter((entry) => !before.tags!.list.includes(entry));
+        removed = before.tags.list.filter((entry) => !after.tags!.list.includes(entry));
+      } else {
+        const change = resolveTagChange(before.tags, after.tags, read.node.tags ?? []);
+        added = change.add;
+        removed = change.remove;
+        const tagsOnly = !after.variants && after.status === undefined && !after.metafield;
+        if (tagsOnly && added.length === 0 && removed.length === 0) {
+          return markItem(item.id, "skipped_unchanged", "Tags already match the preview.");
+        }
+        await db.jobItem.update({
+          where: { id: item.id },
+          data: {
+            beforeJson: JSON.stringify({ ...before, tags: change.before }),
+            afterJson: JSON.stringify({ ...after, tags: change.after }),
+          },
+        });
+      }
       if (added.length > 0) {
         const data = await runGraphql<{ tagsAdd: { userErrors: UserError[] } }>(
           admin,
@@ -337,7 +363,10 @@ export async function runApply(job: Job, admin: WorkerAdmin, throttle: Throttler
         processedCount: { increment: 1 },
         successCount: outcome === "applied" ? { increment: 1 } : undefined,
         failedCount: outcome === "failed" ? { increment: 1 } : undefined,
-        skippedCount: outcome === "skipped_stale" ? { increment: 1 } : undefined,
+        skippedCount:
+          outcome === "skipped_stale" || outcome === "skipped_unchanged"
+            ? { increment: 1 }
+            : undefined,
       },
     });
   }
