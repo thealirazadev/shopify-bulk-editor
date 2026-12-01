@@ -2,6 +2,8 @@ import type { Job, JobItem } from "@prisma/client";
 
 import { runGraphql } from "./throttle.server";
 import type { Throttler, WorkerAdmin } from "./throttle.server";
+import { collectVariants, VARIANT_CONNECTION_FIELDS, VARIANTS_PER_NODE } from "./variants.server";
+import type { Variant, VariantConnection } from "./variants.server";
 
 import db from "~/db.server";
 import type { Snapshot } from "~/lib/edit-set";
@@ -13,7 +15,7 @@ const APPLY_READ = `#graphql
       ... on Product {
         id
         status
-        variants(first: 100) { edges { node { id price } } }
+        variants(first: ${VARIANTS_PER_NODE}) { ${VARIANT_CONNECTION_FIELDS} }
         metafield(namespace: $ns, key: $key) @include(if: $wantMetafield) { value }
       }
     }
@@ -71,9 +73,22 @@ interface ApplyReadNode {
   node: {
     id: string;
     status: string;
-    variants: { edges: { node: { id: string; price: string } }[] };
+    variants: VariantConnection;
     metafield: { value: string } | null;
   } | null;
+}
+
+type LiveProduct = NonNullable<ApplyReadNode["node"]>;
+
+// Shopify's maximum size for any array input.
+const MAX_INPUT_ARRAY = 250;
+
+function chunkVariants(variants: Variant[]): Variant[][] {
+  const out: Variant[][] = [];
+  for (let index = 0; index < variants.length; index += MAX_INPUT_ARRAY) {
+    out.push(variants.slice(index, index + MAX_INPUT_ARRAY));
+  }
+  return out;
 }
 
 function firstError(errors: UserError[] | undefined): string | null {
@@ -90,10 +105,9 @@ function metafieldReadVars(before: Snapshot): { ns: string; key: string; wantMet
 
 // True when the product's live value no longer matches the staged before-value
 // for a price/status/metafield edit. Tags are set operations and never stale.
-function isStale(before: Snapshot, node: ApplyReadNode["node"]): boolean {
-  if (!node) return false;
+function isStale(before: Snapshot, node: LiveProduct, liveVariants: Variant[]): boolean {
   if (before.variants) {
-    const liveById = new Map(node.variants.edges.map((edge) => [edge.node.id, edge.node.price]));
+    const liveById = new Map(liveVariants.map((variant) => [variant.id, variant.price]));
     for (const variant of before.variants) {
       const live = liveById.get(variant.id);
       if (live === undefined || Number(live) !== Number(variant.price)) return true;
@@ -137,7 +151,15 @@ async function applyItem(
   if (!read.node) {
     return markItem(item.id, "failed", "Product no longer exists.");
   }
-  if (isStale(before, read.node)) {
+  // Only a price edit needs the full variant list; it is paged past the first
+  // 250 so a variant beyond that page is not mistaken for a deleted one.
+  const liveVariants = before.variants
+    ? await collectVariants(admin, throttle, item.productGid, read.node.variants)
+    : [];
+  if (!liveVariants) {
+    return markItem(item.id, "failed", "Product no longer exists.");
+  }
+  if (isStale(before, read.node, liveVariants)) {
     return markItem(item.id, "skipped_stale", "Value changed since preview.");
   }
 
@@ -145,18 +167,29 @@ async function applyItem(
 
   try {
     if (after.variants) {
-      const data = await runGraphql<{ productVariantsBulkUpdate: { userErrors: UserError[] } }>(
-        admin,
-        throttle,
-        "prices",
-        UPDATE_PRICES,
-        {
-          productId: item.productGid,
-          variants: after.variants.map((variant) => ({ id: variant.id, price: variant.price })),
-        },
-      );
-      const error = firstError(data.productVariantsBulkUpdate.userErrors);
-      if (error) return failItem(item.id, "price", error, applied);
+      // Array inputs are capped at 250 items on every Shopify API, and a
+      // product can have up to 2,048 variants, so prices go in chunks.
+      const chunks = chunkVariants(after.variants);
+      let written = 0;
+      for (const variants of chunks) {
+        const data = await runGraphql<{ productVariantsBulkUpdate: { userErrors: UserError[] } }>(
+          admin,
+          throttle,
+          "prices",
+          UPDATE_PRICES,
+          {
+            productId: item.productGid,
+            variants: variants.map((variant) => ({ id: variant.id, price: variant.price })),
+          },
+        );
+        const error = firstError(data.productVariantsBulkUpdate.userErrors);
+        if (error) {
+          const partial =
+            written > 0 ? [`price (${written} of ${after.variants.length} variants)`] : [];
+          return failItem(item.id, "price", error, [...applied, ...partial]);
+        }
+        written += variants.length;
+      }
       applied.push("price");
     }
 

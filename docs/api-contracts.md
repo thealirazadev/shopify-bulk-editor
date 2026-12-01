@@ -259,16 +259,36 @@ query StageProducts($first: Int!, $after: String, $query: String) {
     edges {
       node {
         id title status tags
-        variants(first: 100) { edges { node { id title price } } }
+        variants(first: 25) { edges { node { id price } } pageInfo { hasNextPage endCursor } }
         metafield(namespace: "custom", key: "badge") { id value type }
       }
     }
     pageInfo { hasNextPage endCursor }
   }
 }
+
+query ProductVariantsPage($id: ID!, $first: Int!, $after: String) {
+  node(id: $id) {
+    ... on Product {
+      variants(first: $first, after: $after) {
+        edges { node { id price } }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}
 ```
 
 (The `metafield` field is included only when the edit set touches a metafield, with the namespace/key from the operation.)
+
+Page sizes are chosen against Shopify's 1,000-point single-query cap, which is checked on the
+*requested* cost before a query runs: an object costs 1 and a connection costs 2 plus `first`
+times one node's cost, so nested connections multiply. Products are read 25 per page (and 25 ids
+per `nodes(ids:)` call) with their first 25 variants, about 725 points. A product with more
+variants (Shopify allows up to 2,048) has the rest read 250 at a time with `ProductVariantsPage`,
+both at staging and in the apply-time stale check, so before-values, after-values and the stale
+comparison always cover every variant. Product ids in a CSV that resolve to another object type
+are reported as "Product not found in store." rather than failing the staging job.
 
 ### Export: `StartExport` and `BulkOpStatus` (polling fallback)
 
@@ -318,5 +338,8 @@ mutation SetMetafield($metafields: [MetafieldsSetInput!]!) {
   }
 }
 ```
+
+Every Shopify array input is capped at 250 items, so a product's prices are sent in chunks of 250
+variants; if a later chunk fails, the item's message says how many variants were already written.
 
 An edit set touching multiple fields runs the needed mutations for one product before moving to the next; if any mutation for a product fails, the item is `failed` with the field named in the message, and mutations already applied for that product are recorded in the item's message (no automatic per-item rollback - the job-level undo covers reversal).

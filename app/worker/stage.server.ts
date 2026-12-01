@@ -2,6 +2,13 @@ import type { Job } from "@prisma/client";
 
 import { runGraphql } from "./throttle.server";
 import type { Throttler, WorkerAdmin } from "./throttle.server";
+import {
+  collectVariants,
+  PRODUCTS_PER_PAGE,
+  VARIANT_CONNECTION_FIELDS,
+  VARIANTS_PER_PRODUCT,
+} from "./variants.server";
+import type { VariantConnection } from "./variants.server";
 
 import db from "~/db.server";
 import { computeItem, validateEditSet } from "~/lib/edit-set";
@@ -11,15 +18,17 @@ import { JOB_ITEM_CAP } from "~/lib/jobs";
 import type { Selection } from "~/lib/jobs";
 import { logger } from "~/lib/logger.server";
 
-const STAGE_PAGE_SIZE = 100;
-const ID_CHUNK = 50;
+// Both stay small enough that a page's requested cost fits under Shopify's
+// single-query cap; see variants.server.ts.
+const STAGE_PAGE_SIZE = PRODUCTS_PER_PAGE;
+const ID_CHUNK = PRODUCTS_PER_PAGE;
 
 const PRODUCT_FIELDS = `
   id
   title
   status
   tags
-  variants(first: 100) { edges { node { id price } } }
+  variants(first: ${VARIANTS_PER_PRODUCT}) { ${VARIANT_CONNECTION_FIELDS} }
   metafield(namespace: $ns, key: $key) @include(if: $wantMetafield) { value type }
 `;
 
@@ -45,7 +54,7 @@ interface RawProduct {
   title: string;
   status: string;
   tags: string[];
-  variants: { edges: { node: { id: string; price: string } }[] };
+  variants: VariantConnection;
   metafield: { value: string; type: string } | null;
 }
 
@@ -55,7 +64,7 @@ interface StagedProduct extends ProductState {
 }
 
 interface StageNodesData {
-  nodes: (RawProduct | null)[];
+  nodes: (RawProduct | Record<string, never> | null)[];
 }
 
 interface StageQueryData {
@@ -65,15 +74,30 @@ interface StageQueryData {
   };
 }
 
-function toStaged(node: RawProduct): StagedProduct {
+// Build the staged state of a product, reading any variants past the first
+// page. Null when the product vanished while those pages were read.
+async function toStaged(
+  node: RawProduct,
+  admin: WorkerAdmin,
+  throttle: Throttler,
+): Promise<StagedProduct | null> {
+  const variants = await collectVariants(admin, throttle, node.id, node.variants);
+  if (!variants) return null;
   return {
     id: node.id,
     title: node.title,
     status: node.status,
     tags: node.tags,
-    variants: node.variants.edges.map((edge) => ({ id: edge.node.id, price: edge.node.price })),
+    variants,
     metafield: node.metafield ? { value: node.metafield.value, type: node.metafield.type } : null,
   };
+}
+
+// `nodes(ids:)` returns null for an unknown id and an empty object for an id of
+// another type (the `... on Product` fragment does not match); only the
+// latter would otherwise reach toStaged and crash on the missing fields.
+function isProductNode(node: RawProduct | Record<string, never> | null): node is RawProduct {
+  return node !== null && typeof (node as RawProduct).id === "string" && "variants" in node;
 }
 
 function metafieldVars(editSet: EditSet): { ns: string; key: string; wantMetafield: boolean } {
@@ -109,7 +133,9 @@ async function fetchTargets(
         ...mf,
       });
       for (const node of data.nodes) {
-        if (node) results.push(toStaged(node));
+        if (!isProductNode(node)) continue;
+        const staged = await toStaged(node, admin, throttle);
+        if (staged) results.push(staged);
       }
     }
     return results;
@@ -126,7 +152,8 @@ async function fetchTargets(
       { first: STAGE_PAGE_SIZE, after, query: query || undefined, ...mf },
     );
     for (const edge of data.products.edges) {
-      results.push(toStaged(edge.node));
+      const staged = await toStaged(edge.node, admin, throttle);
+      if (staged) results.push(staged);
     }
     after = data.products.pageInfo.hasNextPage ? data.products.pageInfo.endCursor : null;
     if (results.length > JOB_ITEM_CAP) break;
@@ -181,7 +208,9 @@ async function runImportStaging(job: Job, admin: WorkerAdmin, throttle: Throttle
       wantMetafield: false,
     });
     for (const node of data.nodes) {
-      if (node) live.set(node.id, toStaged(node));
+      if (!isProductNode(node)) continue;
+      const staged = await toStaged(node, admin, throttle);
+      if (staged) live.set(staged.id, staged);
     }
   }
 
