@@ -42,7 +42,7 @@ Background work uses a `Job`/`JobItem` table in the app database and a single wo
 
 - Job volume is tiny (a merchant runs jobs occasionally); a 1-second poll on an indexed `status` column is negligible load.
 - The database is already the source of truth for items and results; adding a queue would duplicate state and add a deployment dependency for no gain at this scale.
-- Recovery is data-driven: the worker heartbeats `heartbeatAt` on its running job. On boot (and periodically), jobs in `running` with a heartbeat older than 2 minutes are re-claimed and resumed; items already `applied` are never re-processed, and because after-values are absolute, an accidental re-apply of a completed item writes the same value.
+- Recovery is data-driven: the worker heartbeats `heartbeatAt` on its running job. A merchant transition into `staging` or `queued` clears `heartbeatAt`, which is what marks the job as fresh work to claim. On boot (and periodically), a `staging` or `queued` job of any type, or an edit, import, or undo job in `running`, whose heartbeat is older than 2 minutes is re-claimed and resumed; items already `applied` are never re-processed, and because after-values are absolute, an accidental re-apply of a completed item writes the same value.
 
 Constraint: exactly one app instance in production (the worker is in-process and jobs are claimed without cross-instance locking). Also listed in the README's operational notes and `SECURITY.md`.
 

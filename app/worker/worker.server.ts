@@ -3,6 +3,7 @@ import { rm } from "node:fs/promises";
 import type { Job } from "@prisma/client";
 
 import { runApply } from "./apply.server";
+import { claimNextJob } from "./claim.server";
 import { pollRunningExports, runExportStart } from "./export.server";
 import { runStaging } from "./stage.server";
 import { createThrottler } from "./throttle.server";
@@ -13,7 +14,6 @@ import { logger } from "~/lib/logger.server";
 import db from "~/db.server";
 
 const POLL_INTERVAL_MS = 1000;
-const HEARTBEAT_STALE_MS = 2 * 60 * 1000;
 const EXPORT_POLL_MS = 15 * 1000;
 const CLEANUP_MS = 10 * 60 * 1000;
 const STALE_JOB_MS = 24 * 60 * 60 * 1000;
@@ -31,40 +31,6 @@ declare global {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-// Claim one job that needs active processing: a fresh staging/queued job, or a
-// running/staging job whose worker died (stale heartbeat). Optimistic guard on
-// the heartbeat so only one claimer wins.
-async function claimNextJob(): Promise<Job | null> {
-  const staleBefore = new Date(Date.now() - HEARTBEAT_STALE_MS);
-
-  const candidate = await db.job.findFirst({
-    where: {
-      OR: [
-        // Fresh staging/queued work for any type (export only ever starts here).
-        { status: { in: ["staging", "queued"] }, heartbeatAt: null },
-        // Crash recovery for apply/staging jobs; running exports finish via
-        // webhook or the export poller, never by re-claiming.
-        {
-          type: { in: ["edit", "csv_import", "undo"] },
-          status: { in: ["staging", "running"] },
-          heartbeatAt: { lt: staleBefore },
-        },
-      ],
-    },
-    orderBy: { createdAt: "asc" },
-  });
-
-  if (!candidate) return null;
-
-  const claimed = await db.job.updateMany({
-    where: { id: candidate.id, heartbeatAt: candidate.heartbeatAt },
-    data: { heartbeatAt: new Date() },
-  });
-  if (claimed.count === 0) return null;
-
-  return db.job.findUnique({ where: { id: candidate.id } });
 }
 
 async function adminForShop(shop: string): Promise<WorkerAdmin> {
