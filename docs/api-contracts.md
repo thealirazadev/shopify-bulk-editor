@@ -227,6 +227,8 @@ Formula-injection guard: any cell that would start with `=`, `+`, `-`, `@`, a ta
 
 - Required columns: `product_id`, `variant_id`. Editable columns: `price` (per variant row), `status`, `tags` (product-level; full replacement list, comma-separated inside the quoted cell). Unknown columns are ignored and reported as a warning naming them. Metafields are not CSV-editable in v1.
 - Product-level values must agree across a product's variant rows; a mismatch is an error on the later row (`row 9, column status: conflicts with row 7`).
+- `product_id` and `variant_id` must be GIDs as the export writes them (`gid://shopify/Product/123`, `gid://shopify/ProductVariant/456`); anything else is an error on that row rather than a staging failure for the whole file.
+- A variant may appear on more than one row only if the rows agree: a repeat with the same price is collapsed, a different price is an error on the later row, and the same variant under two products is an error. Tags compare as a set (order and repeats do not matter).
 - Row errors never abort the file: each invalid row becomes an `invalid` item with `csvRow` and a message like `row 7, column price: "1O.OO" is not a valid amount`; valid rows stage normally.
 - Idempotency: values are absolute, staging diffs against live data (rows already matching become `skipped_unchanged`), and the file hash flags re-imports of an applied file. Re-applying therefore never compounds a change.
 

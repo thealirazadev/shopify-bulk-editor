@@ -129,6 +129,11 @@ const STATUS_VALUES = ["ACTIVE", "DRAFT", "ARCHIVED"];
 // after-value drift from what the store keeps, breaking later stale/undo checks.
 const AMOUNT = /^\d+(\.\d{1,2})?$/;
 const OVER_PRECISION = /^\d+\.\d{3,}$/;
+// The id formats the export writes. Anything else would reach staging as a
+// `nodes(ids:)` argument, where a malformed id fails the whole request (and so
+// the whole import) rather than one row.
+const PRODUCT_GID = /^gid:\/\/shopify\/Product\/\d+$/;
+const VARIANT_GID = /^gid:\/\/shopify\/ProductVariant\/\d+$/;
 
 function fail(message: string): ImportParseResult {
   return {
@@ -141,15 +146,29 @@ function fail(message: string): ImportParseResult {
   };
 }
 
+// Split a tags cell into a de-duplicated list. Shopify stores tags as a set,
+// so a repeated tag would only make the staged list differ from the live one
+// and turn an unchanged row into a no-op "applied" item.
 function validTags(raw: string): { tags: string[] } | { error: string } {
-  const tags = raw
-    .split(",")
-    .map((tag) => tag.trim())
-    .filter((tag) => tag.length > 0);
+  const tags = [
+    ...new Set(
+      raw
+        .split(",")
+        .map((tag) => tag.trim())
+        .filter((tag) => tag.length > 0),
+    ),
+  ];
   for (const tag of tags) {
     if (tag.length > 255) return { error: "a tag is longer than 255 characters" };
   }
   return { tags };
+}
+
+// Tags are a set: the same tags in another order are not a conflict.
+function sameTagSet(left: string[], right: string[]): boolean {
+  if (left.length !== right.length) return false;
+  const set = new Set(left);
+  return right.every((tag) => set.has(tag));
 }
 
 export function parseImportCsv(content: string): ImportParseResult {
@@ -205,6 +224,11 @@ export function parseImportCsv(content: string): ImportParseResult {
   };
 
   const products = new Map<string, ImportProduct>();
+  // First valid row seen for each variant, to catch a variant listed twice.
+  const variantRows = new Map<
+    string,
+    { csvRow: number; productGid: string; price: string | null }
+  >();
   const invalidRows: ImportInvalidRow[] = [];
 
   dataRows.forEach((row, idx) => {
@@ -217,6 +241,18 @@ export function parseImportCsv(content: string): ImportParseResult {
 
     if (!productGid || !variantId) {
       invalid(`row ${csvRow}, column ${productGid ? "variant_id" : "product_id"}: required`);
+      return;
+    }
+    if (!PRODUCT_GID.test(productGid)) {
+      invalid(
+        `row ${csvRow}, column product_id: "${productGid}" is not a product ID like gid://shopify/Product/123`,
+      );
+      return;
+    }
+    if (!VARIANT_GID.test(variantId)) {
+      invalid(
+        `row ${csvRow}, column variant_id: "${variantId}" is not a variant ID like gid://shopify/ProductVariant/123`,
+      );
       return;
     }
 
@@ -253,6 +289,20 @@ export function parseImportCsv(content: string): ImportParseResult {
       tags = parsed.tags;
     }
 
+    // A variant listed twice is harmless when the rows agree, and ambiguous
+    // otherwise: both prices would be sent and the later one would silently win.
+    const earlier = variantRows.get(variantId);
+    if (earlier && earlier.productGid !== productGid) {
+      invalid(
+        `row ${csvRow}, column product_id: variant is listed under another product in row ${earlier.csvRow}`,
+      );
+      return;
+    }
+    if (earlier && price !== null && earlier.price !== null && price !== earlier.price) {
+      invalid(`row ${csvRow}, column price: conflicts with row ${earlier.csvRow}`);
+      return;
+    }
+
     const existing = products.get(productGid);
     if (!existing) {
       products.set(productGid, {
@@ -263,6 +313,7 @@ export function parseImportCsv(content: string): ImportParseResult {
         tags,
         firstRow: csvRow,
       });
+      variantRows.set(variantId, { csvRow, productGid, price });
       return;
     }
 
@@ -270,11 +321,18 @@ export function parseImportCsv(content: string): ImportParseResult {
       invalid(`row ${csvRow}, column status: conflicts with row ${existing.firstRow}`);
       return;
     }
-    if (tags !== null && existing.tags !== null && tags.join(",") !== existing.tags.join(",")) {
+    if (tags !== null && existing.tags !== null && !sameTagSet(tags, existing.tags)) {
       invalid(`row ${csvRow}, column tags: conflicts with row ${existing.firstRow}`);
       return;
     }
-    if (price !== null) existing.variants.push({ variantId, price });
+    if (price !== null && !existing.variants.some((variant) => variant.variantId === variantId)) {
+      existing.variants.push({ variantId, price });
+    }
+    if (!earlier) {
+      variantRows.set(variantId, { csvRow, productGid, price });
+    } else if (earlier.price === null && price !== null) {
+      earlier.price = price;
+    }
     if (existing.status === null) existing.status = status;
     if (existing.tags === null) existing.tags = tags;
   });
