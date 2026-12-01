@@ -115,7 +115,9 @@ is repeated in the operational notes below.
 ### Undo is limited to the most recent applied job
 
 Only the shop's most recent `completed`, `completed_with_errors`, or `canceled` edit or import job
-that applied at least one item can be undone, and only once (`undoOfJobId` is unique; `undoneByJobId` closes it). No redo, and no undo
+that applied at least one item can be undone, and only once (`undoOfJobId` is unique; `undoneByJobId` closes it). An undo
+that is discarded at preview, expires, fails, or is canceled does not close it, so the job can
+be undone again. No redo, and no undo
 of arbitrary historical jobs, because older jobs' before-values
 are no longer a truthful picture of the catalog. Undo is not a blind rollback: it is computed
 from stored before-values, staged as a normal job behind the same preview gate, and any product

@@ -24,6 +24,8 @@ import { useState } from "react";
 import db from "~/db.server";
 import type { Snapshot } from "~/lib/edit-set";
 import { apiError, newRequestId } from "~/lib/errors";
+import { createImportJob } from "~/lib/import-job.server";
+import type { ImportJobItemInput } from "~/lib/import-job.server";
 import { parseImportCsv } from "~/lib/csv.server";
 import type { ImportProduct } from "~/lib/csv.server";
 import { logger } from "~/lib/logger.server";
@@ -97,20 +99,14 @@ export async function action({ request }: ActionFunctionArgs) {
 
   try {
     const fileHash = createHash("sha256").update(content).digest("hex");
-    const jobRow = await db.job.create({
-      data: { shop: session.shop, type: "csv_import", status: "staging", fileName, fileHash },
-    });
-
-    const validItems = parsed.products.map((product) => ({
-      jobId: jobRow.id,
+    const validItems: ImportJobItemInput[] = parsed.products.map((product) => ({
       productGid: product.productGid,
       productTitle: product.productTitle,
       csvRow: product.firstRow,
       status: "pending",
       afterJson: JSON.stringify(buildAfter(product)),
     }));
-    const invalidItems = parsed.invalidRows.map((row) => ({
-      jobId: jobRow.id,
+    const invalidItems: ImportJobItemInput[] = parsed.invalidRows.map((row) => ({
       productGid: "",
       productTitle: row.productTitle,
       csvRow: row.csvRow,
@@ -118,13 +114,14 @@ export async function action({ request }: ActionFunctionArgs) {
       message: row.message,
     }));
 
-    await db.jobItem.createMany({ data: [...validItems, ...invalidItems] });
-    await db.job.update({
-      where: { id: jobRow.id },
-      data: { totalItems: validItems.length + invalidItems.length },
+    const jobId = await createImportJob(db, {
+      shop: session.shop,
+      fileName,
+      fileHash,
+      items: [...validItems, ...invalidItems],
     });
 
-    return redirect(`/app/edits/${jobRow.id}`);
+    return redirect(`/app/edits/${jobId}`);
   } catch (error) {
     logger.error("csv import job creation failed", {
       shop: session.shop,

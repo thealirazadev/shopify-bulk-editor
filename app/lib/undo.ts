@@ -105,3 +105,63 @@ export function computeInverseItems(items: AppliedItem[]): UndoItem[] {
 
   return out;
 }
+
+// Undo jobs that ended without restoring anything durable to the original job:
+// the merchant discarded the preview (or it expired), it failed, or it was
+// canceled part-way. None of them set the original's undoneByJobId, so the
+// original stays undoable; a fresh undo then stale-skips any product the
+// earlier attempt already restored.
+const ABANDONED_UNDO_STATUSES: ReadonlyArray<string> = ["discarded", "failed", "canceled"];
+
+export type CreateUndoResult =
+  { kind: "created"; jobId: string } | { kind: "pending"; jobId: string; status: string };
+
+// Stage an undo job for `originalJobId` with its inverse items, atomically.
+//
+// undoOfJobId is unique, so an earlier undo attempt that was abandoned would
+// otherwise block every later one with a constraint error; it is released here
+// first. An undo that is still staged or in progress is returned instead of a
+// second one being created. The job and its items are written in one
+// transaction so the worker never sees an undo job without its items.
+export async function createUndoJob(
+  db: Pick<PrismaClient, "$transaction">,
+  shop: string,
+  originalJobId: string,
+  items: UndoItem[],
+): Promise<CreateUndoResult> {
+  return db.$transaction(async (tx) => {
+    const existing = await tx.job.findFirst({
+      where: { shop, undoOfJobId: originalJobId },
+      select: { id: true, status: true },
+    });
+    if (existing) {
+      if (!ABANDONED_UNDO_STATUSES.includes(existing.status)) {
+        return { kind: "pending", jobId: existing.id, status: existing.status };
+      }
+      await tx.job.update({ where: { id: existing.id }, data: { undoOfJobId: null } });
+    }
+
+    const undoJob = await tx.job.create({
+      data: {
+        shop,
+        type: "undo",
+        status: "staged",
+        undoOfJobId: originalJobId,
+        totalItems: items.length,
+        items: {
+          createMany: {
+            data: items.map((item) => ({
+              productGid: item.productGid,
+              productTitle: item.productTitle,
+              status: "pending",
+              beforeJson: JSON.stringify(item.before),
+              afterJson: JSON.stringify(item.after),
+            })),
+          },
+        },
+      },
+      select: { id: true },
+    });
+    return { kind: "created", jobId: undoJob.id };
+  });
+}

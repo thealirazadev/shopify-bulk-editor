@@ -34,6 +34,7 @@ import db from "~/db.server";
 import { apiError, newRequestId } from "~/lib/errors";
 import {
   computeInverseItems,
+  createUndoJob,
   latestUndoableJobId,
   undoEligibility,
   UNDOABLE_JOB_TYPES,
@@ -180,26 +181,17 @@ export async function action({ request, params }: ActionFunctionArgs) {
   }
 
   try {
-    const undoJob = await db.job.create({
-      data: {
-        shop: session.shop,
-        type: "undo",
-        status: "staged",
-        undoOfJobId: job.id,
-        totalItems: undoItems.length,
-      },
-    });
-    await db.jobItem.createMany({
-      data: undoItems.map((undoItem) => ({
-        jobId: undoJob.id,
-        productGid: undoItem.productGid,
-        productTitle: undoItem.productTitle,
-        status: "pending",
-        beforeJson: JSON.stringify(undoItem.before),
-        afterJson: JSON.stringify(undoItem.after),
-      })),
-    });
-    return redirect(`/app/edits/${undoJob.id}`);
+    const result = await createUndoJob(db, session.shop, job.id, undoItems);
+    if (result.kind === "pending") {
+      // An undo of this job is already staged or running: show it rather than
+      // staging a second one.
+      if (result.status === "staged") return redirect(`/app/edits/${result.jobId}`);
+      return json(
+        { error: apiError("CONFLICT", "This job is already being undone.", requestId).error },
+        { status: 409 },
+      );
+    }
+    return redirect(`/app/edits/${result.jobId}`);
   } catch (error) {
     // undoOfJobId is unique, so a concurrent undo attempt lands here.
     logger.warn("undo creation conflict", {
