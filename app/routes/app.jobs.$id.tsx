@@ -39,6 +39,7 @@ import {
   UNDOABLE_JOB_TYPES,
 } from "~/lib/undo";
 import { logger } from "~/lib/logger.server";
+import { parsePageParam } from "~/lib/pagination";
 import { authenticate } from "~/shopify.server";
 
 const PAGE_SIZE = 50;
@@ -60,7 +61,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   }
 
   const url = new URL(request.url);
-  const page = Math.max(1, Number(url.searchParams.get("page") ?? "1"));
+  const page = parsePageParam(url.searchParams.get("page"));
   const itemStatus = url.searchParams.get("itemStatus");
   const where = { jobId: job.id, ...(itemStatus ? { status: itemStatus } : {}) };
 
