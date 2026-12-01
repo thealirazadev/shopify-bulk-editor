@@ -1,5 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 
 import type { Job } from "@prisma/client";
 
@@ -8,12 +7,11 @@ import type { Throttler, WorkerAdmin } from "./throttle.server";
 
 import db from "~/db.server";
 import { jsonlToCsv } from "~/lib/csv.server";
+import { EXPORT_DIR, exportFilePath } from "~/lib/export-files.server";
 import { compileFilter } from "~/lib/filters";
 import type { Selection } from "~/lib/jobs";
 import { logger } from "~/lib/logger.server";
 import { unauthenticated } from "~/shopify.server";
-
-const EXPORT_DIR = "storage/exports";
 
 const EXPORT_FIELDS =
   "id title handle vendor status tags variants { edges { node { id title price } } }";
@@ -147,7 +145,7 @@ export async function completeExportJob(
   const jsonl = operation.url ? await download(operation.url) : "";
   const csv = jsonlToCsv(jsonl);
   await mkdir(EXPORT_DIR, { recursive: true });
-  const resultPath = join(EXPORT_DIR, `${job.id}.csv`);
+  const resultPath = exportFilePath(job.id);
   await writeFile(resultPath, csv, "utf8");
 
   const done = await db.job.updateMany({
@@ -162,7 +160,19 @@ export async function completeExportJob(
   });
   if (done.count > 0) {
     logger.info("export completed", { shop: job.shop, jobId: job.id });
+  } else if (!(await recordsFile(job.id, resultPath))) {
+    // The job left running while the file was written (canceled at uninstall,
+    // or its rows erased by shop/redact). Nothing points at the file, so the
+    // retention cleanup would never find it; remove it now.
+    await rm(resultPath, { force: true });
   }
+}
+
+// True when the job row still exists and records this file, i.e. a concurrent
+// completion (webhook vs poller) won the race and owns the file.
+async function recordsFile(jobId: string, resultPath: string): Promise<boolean> {
+  const current = await db.job.findUnique({ where: { id: jobId }, select: { resultPath: true } });
+  return current?.resultPath === resultPath;
 }
 
 // Complete the export identified by a bulk-operation gid (webhook entry point).

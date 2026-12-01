@@ -161,9 +161,12 @@ the builder, so there is one validation path.
 Every job, item, saved filter, saved edit-set, and export download is queried by the
 authenticated `session.shop`, and a job belonging to another shop returns `NOT_FOUND` rather than
 a permission error so its existence does not leak. `app/uninstalled` deletes sessions and cancels
-active jobs; `shop/redact` deletes the shop's jobs, items, saved filters, saved edit-sets, and
-sessions. The worker expires `draft`/`staged` jobs older than 24 hours and deletes export files
-after 7 days, clearing `resultPath` so the download link returns a friendly 404.
+active jobs; `shop/redact` deletes the shop's export CSVs from disk (by job id, including files
+written but never recorded on the row), then its jobs, items, saved filters, saved edit-sets, and
+sessions in one transaction. Files go first so a failed delete answers 500 and Shopify's retry still
+finds the jobs. An export that completes after its job stopped running removes the file it wrote,
+since no row would point at it. The worker expires `draft`/`staged` jobs older than 24 hours and
+deletes export files after 7 days, clearing `resultPath` so the download link returns a friendly 404.
 
 ## 14. Dependency pins that are deliberate
 

@@ -1,4 +1,4 @@
-import { readFile, rm } from "node:fs/promises";
+import { access, readFile, rm } from "node:fs/promises";
 
 import type { PrismaClient } from "@prisma/client";
 import { parse } from "csv-parse/sync";
@@ -111,6 +111,52 @@ describe("completeExportJob", () => {
     expect(first?.status).toBe("completed");
     expect(second?.finishedAt?.getTime()).toBe(first?.finishedAt?.getTime());
     await rm(second!.resultPath!, { force: true });
+  });
+
+  it("removes the file it wrote when the job stopped running meanwhile", async () => {
+    const job = await db.job.create({
+      data: {
+        shop: "test.myshopify.com",
+        type: "export",
+        status: "running",
+        bulkOperationGid: "gid://op/1",
+      },
+    });
+    // Canceled (for example by app/uninstalled) while the download was in flight.
+    await db.job.update({ where: { id: job.id }, data: { status: "canceled" } });
+
+    await completeExportJob(
+      job,
+      statusAdmin("COMPLETED", "https://example.test/result.jsonl"),
+      createThrottler(),
+      async () => JSONL,
+    );
+
+    const after = await db.job.findUnique({ where: { id: job.id } });
+    expect(after?.status).toBe("canceled");
+    expect(after?.resultPath).toBeNull();
+    await expect(access(`storage/exports/${job.id}.csv`)).rejects.toThrow();
+  });
+
+  it("removes the file it wrote when the job row was erased meanwhile", async () => {
+    const job = await db.job.create({
+      data: {
+        shop: "test.myshopify.com",
+        type: "export",
+        status: "running",
+        bulkOperationGid: "gid://op/1",
+      },
+    });
+    await db.job.delete({ where: { id: job.id } });
+
+    await completeExportJob(
+      job,
+      statusAdmin("COMPLETED", "https://example.test/result.jsonl"),
+      createThrottler(),
+      async () => JSONL,
+    );
+
+    await expect(access(`storage/exports/${job.id}.csv`)).rejects.toThrow();
   });
 
   it("fails the job when the bulk operation failed", async () => {
