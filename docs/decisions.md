@@ -29,14 +29,30 @@ the whole run and cannot skip a stale item. Its one-input-per-line shape also do
 The cost is throughput, which is acceptable for the target of a few thousand products and is
 bounded by the 5,000-item cap on any selection, CSV, or job (`JOB_ITEM_CAP`).
 
-## 3. Pace from the cost block, retry a throttle once
+## 3. Pace from the cost block, retry transient failures with backoff
 
 `createThrottler` keeps the last `extensions.cost.throttleStatus` and a per-operation cost
 estimate, and `beforeCall` sleeps exactly long enough for the budget to cover the next call. A
 zero restore rate short-circuits to no wait, so pacing cannot stall. `runGraphql` originally threw
-on any `errors` array, so a transient `THROTTLED` response permanently failed the item. It now
-records the cost block from that response and retries once, which lets `beforeCall` wait out the
-shortfall; a second throttle or any other error fails the item.
+on any `errors` array, so a transient `THROTTLED` response permanently failed the item. A first fix
+recorded the cost block from that response and retried once, but it only looked at a returned
+body. The client the worker actually uses (`unauthenticated.admin`, via `@shopify/shopify-api`)
+never returns a body with `errors`: it throws a `GraphqlQueryError` for a 200 carrying GraphQL
+errors (THROTTLED included), an `HttpThrottlingError` for a 429, an `HttpInternalError` for a 5xx,
+and an `HttpRequestError` when no response arrived. In production the throttle retry therefore
+never ran, the cost block of the throttled response was never recorded, and a single 502 or
+dropped connection failed the item, or a whole staging or export job.
+
+`runGraphql` now catches what the client throws and classifies it by shape (the error classes are
+not exported by the app package): a `GraphqlQueryError` is turned back into a body, so its
+GraphQL errors and cost block are handled exactly like a returned one; 429, 5xx and network
+failures are transient; any other 4xx is fatal and is not retried. Transient failures and
+`THROTTLED` / `INTERNAL_SERVER_ERROR` GraphQL errors are retried up to four attempts in total. A
+`THROTTLED` response with a cost block is paced by `beforeCall`, using the response's
+`requestedQueryCost` as the estimate because a throttled query has no actual cost; everything
+else waits a capped exponential backoff with full jitter (1 s base, 30 s cap), with a 429's
+`Retry-After` as a floor. Re-sending a mutation after an ambiguous failure is safe because every
+mutation the worker sends writes an absolute value or a set-style tag delta.
 
 ## 4. Re-check the live value before every write
 
