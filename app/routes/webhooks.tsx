@@ -3,6 +3,7 @@ import { json } from "@remix-run/node";
 
 import db from "~/db.server";
 import { logger } from "~/lib/logger.server";
+import { redactShopData } from "~/lib/shop-redact.server";
 import { actionForTopic } from "~/lib/webhook-topics";
 import { authenticate } from "~/shopify.server";
 import { completeExportByGid } from "~/worker/export.server";
@@ -56,15 +57,8 @@ export async function action({ request }: ActionFunctionArgs) {
       }
 
       case "shop-redact": {
-        const jobs = await db.job.findMany({ where: { shop }, select: { id: true } });
-        const jobIds = jobs.map((jobRow) => jobRow.id);
-
-        await db.jobItem.deleteMany({ where: { jobId: { in: jobIds } } });
-        await db.job.deleteMany({ where: { shop } });
-        await db.savedFilter.deleteMany({ where: { shop } });
-        await db.savedEditSet.deleteMany({ where: { shop } });
-        await db.session.deleteMany({ where: { shop } });
-        logger.info("deleted all shop data", { shop, topic });
+        const removed = await redactShopData(db, shop);
+        logger.info("deleted all shop data", { shop, topic, ...removed });
         break;
       }
 
