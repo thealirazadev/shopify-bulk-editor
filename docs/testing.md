@@ -41,7 +41,7 @@ Mock the Shopify `admin.graphql` client at the call boundary with canned respons
 npm run lint        # ESLint (Shopify flat config)
 npm run typecheck   # tsc --noEmit
 npm run test        # Vitest, run once (CI mode)
-npm run build       # remix vite:build
+npm run build       # react-router build
 ```
 
 Database setup for tests and local runs:

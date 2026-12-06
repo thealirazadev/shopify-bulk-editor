@@ -9,6 +9,12 @@ No versioned release has been tagged yet; everything below is unreleased and dev
 
 ## [Unreleased]
 
+### Changed
+
+- Moved from Remix 2 to React Router 7 with `@shopify/shopify-app-react-router`. URLs are
+  unchanged; Node 22 is now the minimum. CSV uploads go through a capped body reader, since React
+  Router 7 has no multipart upload handlers, and an unreadable upload no longer reports as too large.
+
 ### Added
 
 - Product browser with collection, vendor, tag, status, and title filters (AND-combined),
@@ -44,5 +50,4 @@ No versioned release has been tagged yet; everything below is unreleased and dev
 
 - Cleared 24 of 25 Dependabot alerts (`vite` 5 → 6, `vitest` 2 → 3, transitive `tar`, `esbuild`,
   and `estree-util-value-to-estree` pins via `overrides`). The one remaining alert
-  (`turbo-stream`, DoS-only, authenticated routes only) is documented in `docs/architecture.md` and `docs/decisions.md`; its
-  patched line is incompatible with Remix 2 single fetch.
+  (`turbo-stream`, DoS-only, authenticated routes only) was cleared by the move to React Router 7.

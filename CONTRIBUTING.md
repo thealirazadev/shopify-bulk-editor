@@ -8,7 +8,7 @@ design decisions in [`docs/decisions.md`](docs/decisions.md) and the architectur
 
 ## Prerequisites
 
-- Node.js 18.20 or newer (CI runs on Node 24).
+- Node.js 22 or newer (CI runs on Node 24).
 - npm (the repository commits `package-lock.json`; use `npm ci` for reproducible installs).
 
 You do **not** need a Shopify store or API credentials to build and test. The Admin GraphQL
@@ -36,7 +36,7 @@ threshold is enforced, and must stay green.
 npm run typecheck   # tsc --noEmit
 npm run lint        # ESLint (Shopify flat config), no warnings
 npm run test        # Vitest
-npm run build       # remix vite:build
+npm run build       # react-router build
 ```
 
 Optional: `npm run bench` measures CSV import parse throughput. It is not part of CI and is

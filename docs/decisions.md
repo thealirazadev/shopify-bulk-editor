@@ -65,7 +65,7 @@ the item with its first message and notes which mutations already succeeded for 
 
 ## 5. A database job table with an in-process worker
 
-Background work is a `Job`/`JobItem` table and one worker loop in the Remix server process, with
+Background work is a `Job`/`JobItem` table and one worker loop in the app server process, with
 no queue library or Redis. Job volume is small, the database already holds items and results, and
 a queue would duplicate that state. The worker claims a job with an optimistic update on
 `heartbeatAt`, heartbeats while it runs, and re-claims any edit, import, or undo job whose
@@ -117,8 +117,9 @@ and action. Three bugs shaped this:
 `parseImportCsv` reports every problem as `row N, column X` with a reason, and valid rows in the
 same file stay importable. Import values are absolute, staging diffs them against live data, and
 unchanged rows are skipped, so re-applying a file is a no-op; a SHA-256 hash of the upload warns
-when the same file was already imported. Uploads are capped at 5 MB in the multipart handler and
-parsed in memory. Hardening found these edge cases:
+when the same file was already imported. Uploads are capped at 5 MB while the request body is read
+(`app/lib/upload.server.ts`), so an oversized body is cut off before it is parsed, and the file
+is then parsed in memory. Hardening found these edge cases:
 
 - Prices with three or more decimals were accepted, so the stored after-value could differ from
   the value Shopify rounds to and later trip the stale check. Prices now allow at most two
@@ -171,10 +172,11 @@ deletes export files after 7 days, clearing `resultPath` so the download link re
 ## 14. Dependency pins that are deliberate
 
 Transitives that ship vulnerable versions their parents' ranges still allow are forced through
-`overrides`, because the patched versions sit outside those ranges: five build-time packages under
-`@remix-run/dev`, plus `body-parser` and `qs` under the Express server in `@remix-run/serve`. Vite stays
-on 6 because `@remix-run/dev` 2.x declares `^5.1.0 || ^6.0.0`. `turbo-stream` is intentionally not
-overridden: its patched 3.x line is incompatible with Remix 2 single fetch, which this app enables.
-With the override applied, typecheck, lint, tests, and build all still passed while every loader
-response decoded to no data, because the suite never crosses the single-fetch boundary. The fix
-upstream is a move to React Router 7, which is a framework migration rather than a version bump.
+`overrides`: Vite and esbuild at build time, `body-parser` and `qs` under the Express server in
+`@react-router/serve`, and `effect` and `deepmerge-ts` under Prisma's config loader.
+
+Under Remix 2, `turbo-stream` could not be patched: its fixed 3.x line broke single fetch while
+typecheck, lint, tests, and build all still passed, because the suite never crosses that boundary.
+The app now runs on React Router 7 with `@shopify/shopify-app-react-router`, which ships its own
+stream encoding, so the pin is gone. React Router 7 also dropped Remix's multipart upload handlers,
+which is why the import route reads the body through a small capped reader instead.

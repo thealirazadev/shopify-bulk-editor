@@ -12,7 +12,7 @@ file with row-level validation and a dry-run preview before anything is written.
 ## Screenshots
 
 > **How these were produced.** Every image below was rendered **locally against a mocked Admin
-> GraphQL API** - the app's real Remix route components (unchanged) mounted with Polaris and fed the
+> GraphQL API** - the app's real route components (unchanged) mounted with Polaris and fed the
 > same kind of mocked responses the test suite uses - **not a live Shopify store**. The surrounding
 > Shopify admin chrome and App Bridge are absent because they require the live embedded admin; what
 > you see is the app's own Polaris UI.
@@ -50,7 +50,8 @@ file with row-level validation and a dry-run preview before anything is written.
 
 ## Stack
 
-- Remix (Vite) + TypeScript, Shopify App Remix (OAuth, sessions, webhooks)
+- React Router 7 (framework mode, Vite) + TypeScript, `@shopify/shopify-app-react-router` (OAuth,
+  token exchange, sessions, webhooks)
 - Polaris + App Bridge for the embedded UI
 - Prisma with SQLite (the provider is fixed in `prisma/schema.prisma`; Postgres needs that
   provider changed and the migrations regenerated, not only `DATABASE_URL`)

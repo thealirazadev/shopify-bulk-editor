@@ -49,7 +49,7 @@ The embedded admin UI is built entirely with Shopify Polaris. The app must feel 
 - As in the starter: `Page`, `Card`, `FormLayout`, `TextField` (shop domain), submit `Button`.
 
 ### Error and empty states
-- Remix `ErrorBoundary` renders a Polaris `Page` + `Banner` (tone `critical`) with a friendly message and a way back.
+- The route `ErrorBoundary` renders a Polaris `Page` + `Banner` (tone `critical`) with a friendly message and a way back.
 - `EmptyState` for: no products matched, no saved filters, no jobs yet, preview with zero changes ("Nothing to change - all selected products already match").
 
 ## Component states

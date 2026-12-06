@@ -4,7 +4,7 @@ Follows the conventions of `shopify-remix-starter` (same auth, session storage, 
 
 ## App flow
 
-1. **Install / OAuth** - `@shopify/shopify-app-remix` handles the OAuth handshake and persists the session via the Prisma session storage adapter, exactly as in the starter. Scopes: `read_products,write_products`.
+1. **Install / OAuth** - `@shopify/shopify-app-react-router` handles install (token exchange when embedded, OAuth from the login page) and persists the session via the Prisma session storage adapter, exactly as in the starter. Scopes: `read_products,write_products`.
 2. **Embedded app** - Runs inside Shopify Admin behind App Bridge; every `app.*` route authenticates with `authenticate.admin(request)`. All UI is Polaris.
 3. **Browse** - The product browser compiles the merchant's filters into a Shopify product search query string and pages through `products(query: ...)` on the Admin GraphQL API. Saved filters persist per shop in the database.
 4. **Stage** - "Bulk edit" creates a `Job` in `draft` status carrying the selection (explicit product IDs or a filter). The builder attaches validated operations and moves the job to `staging`; the worker fetches every targeted product, snapshots the fields the edit touches (before-values), computes absolute after-values, and writes one `JobItem` per product. The job becomes `staged` and the preview screen renders the items.
@@ -38,7 +38,7 @@ Every Admin GraphQL response includes `extensions.cost` (`actualQueryCost`, `thr
 
 ## Decision: DB-backed job table with an in-process worker
 
-Background work uses a `Job`/`JobItem` table in the app database and a single worker loop inside the Remix server process (module-level singleton, started once, guarded against Vite HMR re-instantiation the same way as the Prisma client). No Redis, no queue library.
+Background work uses a `Job`/`JobItem` table in the app database and a single worker loop inside the app server process (module-level singleton, started once, guarded against Vite HMR re-instantiation the same way as the Prisma client). No Redis, no queue library.
 
 - Job volume is tiny (a merchant runs jobs occasionally); a 1-second poll on an indexed `status` column is negligible load.
 - The database is already the source of truth for items and results; adding a queue would duplicate state and add a deployment dependency for no gain at this scale.
@@ -51,7 +51,7 @@ Constraint: exactly one app instance in production (the worker is in-process and
 ```
 shopify-bulk-editor/
   app/
-    entry.server.tsx              Remix server entry (embedding headers, worker bootstrap)
+    entry.server.tsx              Server entry (embedding headers, worker bootstrap)
     root.tsx                      App Bridge + Polaris AppProvider, ErrorBoundary
     routes/
       _index/
@@ -105,30 +105,22 @@ shopify-bulk-editor/
 
 Same core stack as `shopify-remix-starter`; exact versions are pinned at install time and the lockfile is committed.
 
-- **Remix 2 (Vite 6) + TypeScript 5** - Loader/action model fits Shopify's per-request auth; the official Shopify package targets it. Vite 6 is the ceiling: `@remix-run/dev` 2.17.5 declares `vite: "^5.1.0 || ^6.0.0"`, so Vite 7+ is out of range until the app moves to React Router 7.
-- **@shopify/shopify-app-remix 4** - OAuth, session token validation, webhook HMAC verification. Webhook subscriptions are declared once, in `shopify.app.toml`, and not registered again per shop after OAuth. No hand-rolled auth.
+- **React Router 7 (framework mode, Vite 6) + TypeScript 5** - Loader/action model fits Shopify's per-request auth; the official Shopify package and app template target it. Flat file routes are kept through `app/routes.ts`.
+- **@shopify/shopify-app-react-router 4** - OAuth, token exchange, session token validation, webhook HMAC verification. Webhook subscriptions are declared once, in `shopify.app.toml`, and not registered again per shop after OAuth. No hand-rolled auth.
 - **@shopify/polaris 13 + @shopify/app-bridge-react 4** - Native Admin look, embedded framing, navigation, toasts. No other UI framework.
 - **Prisma 6 + SQLite** - First-class session adapter; the job tables need nothing beyond a relational store. The provider is fixed to `sqlite` in `prisma/schema.prisma`, so running on Postgres means changing that provider and regenerating the migrations; `DATABASE_URL` alone cannot switch engines.
 - **csv-parse 7 / csv-stringify 6** - Battle-tested streaming CSV handling with correct quoting/escaping semantics; hand-rolling CSV parsing is a known bug farm. Only new runtime dependencies beyond the starter set.
 - **Vitest 5** - Unit tests for the pure logic that carries the safety guarantees (price math, validation, diffing, inverse edits, throttle pacing).
 - **No queue/worker library** - Justified above.
-- **Node 18.20 or later (`engines`), Node 24 in CI; Shopify CLI for dev tunneling** - As in the starter.
+- **Node 22 or later (`engines`), Node 24 in CI; Shopify CLI for dev tunneling** - As in the starter.
 
 ### Pinned transitive dependencies
 
-`package.json` carries an `overrides` block of seven packages: `tar`, `estree-util-value-to-estree`,
-`vite`, `esbuild`, `body-parser`, `toml`, and `qs`. They are transitives that ship known-vulnerable
-versions their parents' ranges still allow; the overrides force patched releases. `tar`,
-`estree-util-value-to-estree`, `vite`, `esbuild`, and `toml` are dev/build scope (under
-`@remix-run/dev` and Vite). `body-parser` and `qs` sit under `@remix-run/serve`'s
-Express server, so they are reachable from `npm start`. Revisit the block on any Remix upgrade - if the upstream
-ranges move past the pinned versions, drop the entry rather than carrying a stale pin.
-
-`turbo-stream` is deliberately **not** overridden. It is a runtime dependency of `@remix-run/react`
-and `@remix-run/server-runtime`, and its patched 3.x line is API-incompatible with Remix 2 single
-fetch (`decode()` returns the payload directly instead of `{ done, value }`, and the streams are
-strings rather than bytes). Forcing it silently breaks every loader response while the unit suite
-still passes. The upstream fix is React Router 7.14+, which is a framework migration, not a bump.
+`package.json` carries an `overrides` block of six packages that force patched releases where a
+parent's range still allows a vulnerable one. `vite` and `esbuild` are build scope. `body-parser`
+and `qs` sit under the Express server in `@react-router/serve`, so they are reachable from
+`npm start`. `effect` and `deepmerge-ts` come in through Prisma's config loader. Revisit the block
+on each upgrade, and drop an entry once its parent's range moves past the pinned version.
 
 ## Data model (Prisma)
 
@@ -247,13 +239,13 @@ Only fields the edit set touches are captured. Example for a price + tags edit:
 - **Jobs, items, saved filters** - Database, keyed by shop. This is the app's only durable feature state.
 - **Product data of record** - Shopify, always. Before-values are point-in-time snapshots for preview/undo, never a mirror; the browser and staging always read live data.
 - **Export files** - Local disk under `storage/exports/<jobId>.csv`, path recorded on the job; cleaned up after 7 days. Production requires a persistent disk.
-- **UI/request state** - Remix loaders/actions per request. Progress screens poll their own loader; no client-side global store.
+- **UI/request state** - Route loaders/actions per request. Progress screens poll their own loader; no client-side global store.
 - **Worker state** - None beyond the database. The loop keeps no in-memory queue; a restart loses nothing.
 
 ## External dependencies
 
 - **Shopify Admin GraphQL API** - All product reads/writes; bulk operation for export. API version pinned in `shopify.server.ts` and upgraded deliberately.
-- **Shopify OAuth + webhooks** - Via `@shopify/shopify-app-remix`.
+- **Shopify OAuth + webhooks** - Via `@shopify/shopify-app-react-router`.
 - **Shopify bulk operation result storage** - The JSONL result `url` returned on the `BulkOperation` node (time-limited download; fetched server-side by the worker).
 - **Shopify CLI tunneling** - Local development only.
 - **Database** - SQLite through Prisma (see the provider note above).
