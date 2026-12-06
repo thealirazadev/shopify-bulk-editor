@@ -1,5 +1,5 @@
-import type { ActionFunctionArgs } from "@remix-run/node";
-import { json, redirect } from "@remix-run/node";
+import type { ActionFunctionArgs } from "react-router";
+import { data, redirect } from "react-router";
 
 import db from "~/db.server";
 import { apiError, newRequestId } from "~/lib/errors";
@@ -45,14 +45,14 @@ export async function action({ request }: ActionFunctionArgs) {
   const selection = parseSelection(String(formData.get("selectionJson") ?? ""));
 
   if (!selection) {
-    return json(
+    return data(
       { error: apiError("INVALID_INPUT", "Select at least one product to edit.", requestId).error },
       { status: 400 },
     );
   }
 
   if (selection.mode === "explicit" && selection.productIds.length > JOB_ITEM_CAP) {
-    return json(
+    return data(
       {
         error: apiError(
           "LIMIT_EXCEEDED",
@@ -82,7 +82,7 @@ export async function action({ request }: ActionFunctionArgs) {
       error: error instanceof Error ? error.message : String(error),
     });
 
-    return json(
+    return data(
       { error: apiError("INTERNAL", "Could not start the edit. Try again.", requestId).error },
       { status: 500 },
     );

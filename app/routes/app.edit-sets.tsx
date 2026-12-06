@@ -1,6 +1,5 @@
-import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
-import { json } from "@remix-run/node";
-import { useFetcher, useLoaderData } from "@remix-run/react";
+import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
+import { data, useFetcher, useLoaderData } from "react-router";
 import {
   Banner,
   BlockStack,
@@ -32,14 +31,14 @@ export async function loader({ request }: LoaderFunctionArgs) {
     });
   }
 
-  return json({
+  return {
     sets: listed.sets.map((set) => ({
       id: set.id,
       name: set.name,
       summary: summarizeEditSet(set.editSet),
       updatedAt: set.updatedAt,
     })),
-  });
+  };
 }
 
 export async function action({ request }: ActionFunctionArgs) {
@@ -53,17 +52,17 @@ export async function action({ request }: ActionFunctionArgs) {
     if (intent === "rename") {
       const result = await renameEditSet(db, session.shop, id, String(formData.get("name") ?? ""));
       if (!result.ok) {
-        return json({ ok: false as const, errors: result.errors }, { status: 400 });
+        return data({ ok: false as const, errors: result.errors }, { status: 400 });
       }
-      return json({ ok: true as const });
+      return { ok: true as const };
     }
 
     if (intent === "delete") {
       await deleteEditSet(db, session.shop, id);
-      return json({ ok: true as const });
+      return { ok: true as const };
     }
 
-    return json(
+    return data(
       { ok: false as const, error: apiError("INVALID_INPUT", "Unknown action.", requestId).error },
       { status: 400 },
     );
@@ -74,7 +73,7 @@ export async function action({ request }: ActionFunctionArgs) {
       intent,
       error: error instanceof Error ? error.message : String(error),
     });
-    return json(
+    return data(
       {
         ok: false as const,
         error: apiError("INTERNAL", "Something went wrong. Try again.", requestId).error,

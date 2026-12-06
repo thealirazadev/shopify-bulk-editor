@@ -1,13 +1,14 @@
-import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
-import { json, redirect } from "@remix-run/node";
+import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import {
+  data,
+  redirect,
   useLoaderData,
   useNavigate,
   useNavigation,
   useRevalidator,
   useSearchParams,
   useSubmit,
-} from "@remix-run/react";
+} from "react-router";
 import {
   Badge,
   Banner,
@@ -85,7 +86,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const canUndo = eligibility.canUndo;
   const undoReason = eligibility.canUndo ? null : eligibility.reason;
 
-  return json({
+  return {
     job: {
       id: job.id,
       type: job.type,
@@ -114,7 +115,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     page,
     hasNext: rows.length > PAGE_SIZE,
     itemStatus,
-  });
+  };
 }
 
 export async function action({ request, params }: ActionFunctionArgs) {
@@ -125,7 +126,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
   const job = await db.job.findFirst({ where: { id: params.id, shop: session.shop } });
 
   if (!job) {
-    return json(
+    return data(
       { error: apiError("NOT_FOUND", "Job not found.", requestId).error },
       { status: 404 },
     );
@@ -151,11 +152,11 @@ export async function action({ request, params }: ActionFunctionArgs) {
         ...counts,
       },
     });
-    return json({ ok: true });
+    return { ok: true };
   }
 
   if (intent !== "undo") {
-    return json(
+    return data(
       { error: apiError("INVALID_INPUT", "Unknown action.", requestId).error },
       { status: 400 },
     );
@@ -164,7 +165,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
   const isLatest = (await latestUndoableJobId(db, session.shop)) === job.id;
   const eligibility = undoEligibility(job, isLatest);
   if (!eligibility.canUndo) {
-    return json(
+    return data(
       { error: apiError("CONFLICT", eligibility.reason, requestId).error },
       { status: 409 },
     );
@@ -175,7 +176,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
   });
   const undoItems = computeInverseItems(appliedItems);
   if (undoItems.length === 0) {
-    return json(
+    return data(
       { error: apiError("CONFLICT", "There is nothing to undo.", requestId).error },
       { status: 409 },
     );
@@ -187,7 +188,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
       // An undo of this job is already staged or running: show it rather than
       // staging a second one.
       if (result.status === "staged") return redirect(`/app/edits/${result.jobId}`);
-      return json(
+      return data(
         { error: apiError("CONFLICT", "This job is already being undone.", requestId).error },
         { status: 409 },
       );
@@ -200,7 +201,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
       jobId: job.id,
       error: error instanceof Error ? error.message : String(error),
     });
-    return json(
+    return data(
       { error: apiError("CONFLICT", "This job is already being undone.", requestId).error },
       { status: 409 },
     );

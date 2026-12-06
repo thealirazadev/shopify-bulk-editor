@@ -1,13 +1,7 @@
 import { createHash } from "node:crypto";
 
-import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
-import {
-  json,
-  redirect,
-  unstable_createMemoryUploadHandler,
-  unstable_parseMultipartFormData,
-} from "@remix-run/node";
-import { useActionData, useNavigation, useSubmit } from "@remix-run/react";
+import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
+import { data, redirect, useActionData, useNavigation, useSubmit } from "react-router";
 import {
   Banner,
   BlockStack,
@@ -29,13 +23,14 @@ import type { ImportJobItemInput } from "~/lib/import-job.server";
 import { parseImportCsv } from "~/lib/csv.server";
 import type { ImportProduct } from "~/lib/csv.server";
 import { logger } from "~/lib/logger.server";
+import { readMultipartForm, UploadTooLargeError } from "~/lib/upload.server";
 import { authenticate } from "~/shopify.server";
 
 const MAX_BYTES = 5 * 1024 * 1024;
 
 export async function loader({ request }: LoaderFunctionArgs) {
   await authenticate.admin(request);
-  return json({});
+  return {};
 }
 
 function buildAfter(product: ImportProduct): Snapshot {
@@ -58,17 +53,16 @@ export async function action({ request }: ActionFunctionArgs) {
   let content: string;
   let fileName: string;
   try {
-    const uploadHandler = unstable_createMemoryUploadHandler({ maxPartSize: MAX_BYTES });
-    const formData = await unstable_parseMultipartFormData(request, uploadHandler);
+    const formData = await readMultipartForm(request, MAX_BYTES);
     const file = formData.get("file");
     if (!(file instanceof File) || file.size === 0) {
-      return json(
+      return data(
         { error: apiError("INVALID_INPUT", "Choose a CSV file to upload.", requestId).error },
         { status: 400 },
       );
     }
     if (!file.name.toLowerCase().endsWith(".csv")) {
-      return json(
+      return data(
         { error: apiError("INVALID_INPUT", "The file must be a .csv file.", requestId).error },
         { status: 400 },
       );
@@ -81,15 +75,16 @@ export async function action({ request }: ActionFunctionArgs) {
       requestId,
       error: error instanceof Error ? error.message : String(error),
     });
-    return json(
-      { error: apiError("LIMIT_EXCEEDED", "The file is larger than 5 MB.", requestId).error },
-      { status: 400 },
-    );
+    const rejection =
+      error instanceof UploadTooLargeError
+        ? apiError("LIMIT_EXCEEDED", "The file is larger than 5 MB.", requestId)
+        : apiError("INVALID_INPUT", "The upload could not be read. Try again.", requestId);
+    return data({ error: rejection.error }, { status: 400 });
   }
 
   const parsed = parseImportCsv(content);
   if (!parsed.ok) {
-    return json(
+    return data(
       {
         error: apiError("INVALID_INPUT", parsed.error ?? "The file is not valid.", requestId).error,
       },
@@ -128,7 +123,7 @@ export async function action({ request }: ActionFunctionArgs) {
       requestId,
       error: error instanceof Error ? error.message : String(error),
     });
-    return json(
+    return data(
       { error: apiError("INTERNAL", "Could not start the import. Try again.", requestId).error },
       { status: 500 },
     );

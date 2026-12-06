@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 
-import type { LoaderFunctionArgs } from "@remix-run/node";
+import type { LoaderFunctionArgs } from "react-router";
 
 import db from "~/db.server";
 import { logger } from "~/lib/logger.server";

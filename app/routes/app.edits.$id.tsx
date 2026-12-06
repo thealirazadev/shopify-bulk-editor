@@ -1,6 +1,7 @@
-import type { ActionFunctionArgs, LoaderFunctionArgs, SerializeFrom } from "@remix-run/node";
-import { json, redirect } from "@remix-run/node";
+import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import {
+  data,
+  redirect,
   useFetcher,
   useLoaderData,
   useNavigate,
@@ -8,7 +9,7 @@ import {
   useRevalidator,
   useSearchParams,
   useSubmit,
-} from "@remix-run/react";
+} from "react-router";
 import {
   Badge,
   Banner,
@@ -163,7 +164,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   }
 
   if (job.status !== "staged") {
-    return json({
+    return {
       job: jobSummary,
       selectionText: selectionSummary(job),
       items: [] as PreviewItem[],
@@ -173,7 +174,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       itemStatus,
       duplicateOfJobId: null as string | null,
       savedEditSets,
-    });
+    };
   }
 
   const where = { jobId: job.id, ...(itemStatus ? { status: itemStatus } : {}) };
@@ -207,7 +208,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     duplicateOfJobId = duplicate?.id ?? null;
   }
 
-  return json({
+  return {
     job: jobSummary,
     selectionText: selectionSummary(job),
     items: rows.slice(0, PAGE_SIZE).map(toPreviewItem),
@@ -217,7 +218,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     itemStatus,
     duplicateOfJobId,
     savedEditSets,
-  });
+  };
 }
 
 export async function action({ request, params }: ActionFunctionArgs) {
@@ -226,7 +227,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
   const job = await db.job.findFirst({ where: { id: params.id, shop: session.shop } });
 
   if (!job) {
-    return json(
+    return data(
       { ok: false as const, error: apiError("NOT_FOUND", "Job not found.", requestId).error },
       { status: 404 },
     );
@@ -247,20 +248,20 @@ export async function action({ request, params }: ActionFunctionArgs) {
       }
       const result = await saveEditSet(db, session.shop, String(formData.get("name") ?? ""), raw);
       if (!result.ok) {
-        return json({ ok: false as const, errors: result.errors }, { status: 400 });
+        return data({ ok: false as const, errors: result.errors }, { status: 400 });
       }
-      return json({ ok: true as const, savedEditSetId: result.id });
+      return { ok: true as const, savedEditSetId: result.id };
     }
 
     if (intent === "stage") {
       const parsed = validateEditSet(JSON.parse(String(formData.get("editSetJson") ?? "null")));
       if (!parsed.valid) {
-        return json({ ok: false as const, errors: parsed.errors }, { status: 400 });
+        return data({ ok: false as const, errors: parsed.errors }, { status: 400 });
       }
 
       const staged = await markStaging(session.shop, job.id, JSON.stringify(parsed.editSet));
       if (!staged) {
-        return json(
+        return data(
           {
             ok: false as const,
             error: apiError("CONFLICT", "This job cannot be staged now.", requestId).error,
@@ -268,13 +269,13 @@ export async function action({ request, params }: ActionFunctionArgs) {
           { status: 409 },
         );
       }
-      return json({ ok: true as const });
+      return { ok: true as const };
     }
 
     if (intent === "apply") {
       const queued = await markQueued(session.shop, job.id);
       if (!queued) {
-        return json(
+        return data(
           {
             ok: false as const,
             error: apiError("CONFLICT", "This job was already applied or is not ready.", requestId)
@@ -294,7 +295,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
       return redirect("/app");
     }
 
-    return json(
+    return data(
       { ok: false as const, error: apiError("INVALID_INPUT", "Unknown action.", requestId).error },
       { status: 400 },
     );
@@ -306,7 +307,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
       intent,
       error: error instanceof Error ? error.message : String(error),
     });
-    return json(
+    return data(
       {
         ok: false as const,
         error: apiError("INTERNAL", "Something went wrong. Try again.", requestId).error,
@@ -415,7 +416,7 @@ function outcomeBadge(status: string) {
   return <Badge>{status}</Badge>;
 }
 
-function Preview({ data }: { data: SerializeFrom<typeof loader> }) {
+function Preview({ data }: { data: ReturnType<typeof useLoaderData<typeof loader>> }) {
   const submit = useSubmit();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();

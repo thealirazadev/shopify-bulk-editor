@@ -1,12 +1,13 @@
-import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
-import { json, redirect } from "@remix-run/node";
+import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import {
+  data,
+  redirect,
   useFetcher,
-  useNavigate,
   useLoaderData,
+  useNavigate,
   useSearchParams,
   useSubmit,
-} from "@remix-run/react";
+} from "react-router";
 import {
   Badge,
   Banner,
@@ -138,7 +139,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
       throw new Error("Admin GraphQL returned no product data");
     }
 
-    return json({
+    return {
       products: body.data.products.edges.map((edge) => ({
         id: edge.node.id,
         title: edge.node.title,
@@ -153,7 +154,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
       savedFilters,
       filter,
       error: null as null | { code: string; message: string; requestId: string },
-    });
+    };
   } catch (error) {
     logger.error("failed to load products", {
       shop: session.shop,
@@ -161,14 +162,14 @@ export async function loader({ request }: LoaderFunctionArgs) {
       error: error instanceof Error ? error.message : String(error),
     });
 
-    return json({
+    return {
       products: [],
       pageInfo: { hasNextPage: false, hasPreviousPage: false, startCursor: null, endCursor: null },
       collections: [],
       savedFilters: [] as { id: string; name: string; filter: ProductFilter }[],
       filter,
       error: apiError("UPSTREAM_ERROR", "Could not load products. Try again.", requestId).error,
-    });
+    };
   }
 }
 
@@ -182,7 +183,7 @@ export async function action({ request }: ActionFunctionArgs) {
     if (intent === "saveFilter") {
       const name = String(formData.get("name") ?? "").trim();
       if (name.length < 1 || name.length > 50) {
-        return json(
+        return data(
           {
             ok: false as const,
             error: apiError("INVALID_INPUT", "Name must be 1 to 50 characters.", requestId).error,
@@ -199,7 +200,7 @@ export async function action({ request }: ActionFunctionArgs) {
         where: { shop_name: { shop: session.shop, name } },
       });
       if (existing) {
-        return json(
+        return data(
           {
             ok: false as const,
             error: apiError("INVALID_INPUT", "A filter with that name already exists.", requestId)
@@ -213,13 +214,13 @@ export async function action({ request }: ActionFunctionArgs) {
         data: { shop: session.shop, name, filterJson: JSON.stringify(toStore) },
       });
 
-      return json({ ok: true as const, savedFilterId: saved.id });
+      return { ok: true as const, savedFilterId: saved.id };
     }
 
     if (intent === "deleteFilter") {
       const savedFilterId = String(formData.get("savedFilterId") ?? "");
       await db.savedFilter.deleteMany({ where: { id: savedFilterId, shop: session.shop } });
-      return json({ ok: true as const });
+      return { ok: true as const };
     }
 
     if (intent === "startExport") {
@@ -237,7 +238,7 @@ export async function action({ request }: ActionFunctionArgs) {
       return redirect(`/app/jobs/${exportJob.id}`);
     }
 
-    return json(
+    return data(
       { ok: false as const, error: apiError("INVALID_INPUT", "Unknown action.", requestId).error },
       { status: 400 },
     );
@@ -249,7 +250,7 @@ export async function action({ request }: ActionFunctionArgs) {
       error: error instanceof Error ? error.message : String(error),
     });
 
-    return json(
+    return data(
       {
         ok: false as const,
         error: apiError("INTERNAL", "Could not save the filter. Try again.", requestId).error,

@@ -1,9 +1,9 @@
-import type { HeadersFunction, LoaderFunctionArgs } from "@remix-run/node";
-import { json } from "@remix-run/node";
-import { Link, Outlet, useLoaderData, useRouteError } from "@remix-run/react";
-import { boundary } from "@shopify/shopify-app-remix/server";
-import { AppProvider } from "@shopify/shopify-app-remix/react";
+import type { HeadersFunction, LoaderFunctionArgs } from "react-router";
+import { Link, Outlet, useLoaderData, useRouteError } from "react-router";
+import { boundary } from "@shopify/shopify-app-react-router/server";
+import { AppProvider } from "@shopify/shopify-app-react-router/react";
 import { NavMenu } from "@shopify/app-bridge-react";
+import { AppProvider as PolarisAppProvider } from "@shopify/polaris";
 import polarisTranslations from "@shopify/polaris/locales/en.json";
 
 import { authenticate } from "~/shopify.server";
@@ -13,23 +13,27 @@ import { authenticate } from "~/shopify.server";
 export async function loader({ request }: LoaderFunctionArgs) {
   await authenticate.admin(request);
 
-  return json({ apiKey: process.env.SHOPIFY_API_KEY ?? "" });
+  return { apiKey: process.env.SHOPIFY_API_KEY ?? "" };
 }
 
 export default function AppLayout() {
   const { apiKey } = useLoaderData<typeof loader>();
 
   return (
-    <AppProvider isEmbeddedApp apiKey={apiKey} i18n={polarisTranslations}>
-      <NavMenu>
-        <Link to="/app" rel="home">
-          Products
-        </Link>
-        <Link to="/app/jobs">Jobs</Link>
-        <Link to="/app/edit-sets">Edit sets</Link>
-        <Link to="/app/import">Import</Link>
-      </NavMenu>
-      <Outlet />
+    // The package's AppProvider loads App Bridge only; the pages use Polaris
+    // React, which needs its own provider inside it.
+    <AppProvider apiKey={apiKey}>
+      <PolarisAppProvider i18n={polarisTranslations}>
+        <NavMenu>
+          <Link to="/app" rel="home">
+            Products
+          </Link>
+          <Link to="/app/jobs">Jobs</Link>
+          <Link to="/app/edit-sets">Edit sets</Link>
+          <Link to="/app/import">Import</Link>
+        </NavMenu>
+        <Outlet />
+      </PolarisAppProvider>
     </AppProvider>
   );
 }

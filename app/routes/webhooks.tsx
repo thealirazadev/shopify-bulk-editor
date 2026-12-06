@@ -1,5 +1,4 @@
-import type { ActionFunctionArgs } from "@remix-run/node";
-import { json } from "@remix-run/node";
+import type { ActionFunctionArgs } from "react-router";
 
 import db from "~/db.server";
 import { logger } from "~/lib/logger.server";
@@ -75,6 +74,6 @@ export async function action({ request }: ActionFunctionArgs) {
       error: error instanceof Error ? error.message : String(error),
     });
 
-    return json({ error: "processing failed" }, { status: 500 });
+    return Response.json({ error: "processing failed" }, { status: 500 });
   }
 }

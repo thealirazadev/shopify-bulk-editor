@@ -1,6 +1,5 @@
-import type { LoaderFunctionArgs } from "@remix-run/node";
-import { json } from "@remix-run/node";
-import { useLoaderData, useNavigate, useSearchParams } from "@remix-run/react";
+import type { LoaderFunctionArgs } from "react-router";
+import { useLoaderData, useNavigate, useSearchParams } from "react-router";
 import {
   Badge,
   Box,
@@ -52,7 +51,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     take: PAGE_SIZE + 1,
   });
 
-  return json({
+  return {
     jobs: rows.slice(0, PAGE_SIZE).map((jobRow) => ({
       id: jobRow.id,
       type: jobRow.type,
@@ -64,7 +63,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     })),
     page,
     hasNext: rows.length > PAGE_SIZE,
-  });
+  };
 }
 
 export default function JobsIndex() {
