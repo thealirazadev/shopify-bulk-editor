@@ -177,7 +177,7 @@ Renders by job status: `draft` → edit-set builder; `staging` → progress (pol
 - **Returns:** job summary + paginated items (`?page=`, `?itemStatus=`) + `canUndo` (true only when this is the shop's most recent `completed`/`completed_with_errors` job of type `edit` or `csv_import` and `undoneByJobId` is null) + `canCancel` (status `queued` or `running`) + `downloadReady` (export with `resultPath` set).
 
 ### `POST /app/jobs/:id` - intents
-- `undo` - Valid only when `canUndo`. Creates a new `Job` (`type: "undo"`, `undoOfJobId: :id`, `status: "staging"`); items are computed from the original's `applied` items with before/after inverted. Redirects to `/app/edits/:newId` for preview. Errors: `CONFLICT` with a reason (`"A newer job has been applied"`, `"This job was already undone"`).
+- `undo` - Valid only when `canUndo`. Creates a new `Job` (`type: "undo"`, `undoOfJobId: :id`, `status: "staging"`); items are computed from the original's `applied` items with before/after inverted, plus, for a `failed` item whose first writes landed, just those writes. Redirects to `/app/edits/:newId` for preview. Errors: `CONFLICT` with a reason (`"A newer job has been applied"`, `"This job was already undone"`).
 - `cancel` - Valid from `queued`/`running`. Sets `canceled`; a running worker stops at the next item boundary (already-applied items stay applied and remain undoable). Returns `{ "ok": true }`.
 
 ### `GET /app/jobs/:id/download` - `app.jobs.$id.download.tsx`
@@ -348,4 +348,4 @@ mutation SetMetafield($metafields: [MetafieldsSetInput!]!) {
 Every Shopify array input is capped at 250 items, so a product's prices are sent in chunks of 250
 variants; if a later chunk fails, the item's message says how many variants were already written.
 
-An edit set touching multiple fields runs the needed mutations for one product before moving to the next; if any mutation for a product fails, the item is `failed` with the field named in the message, and mutations already applied for that product are recorded in the item's message (no automatic per-item rollback - the job-level undo covers reversal).
+An edit set touching multiple fields runs the needed mutations for one product before moving to the next; if any mutation for a product fails, the item is `failed` with the field named in the message, and mutations already applied for that product are recorded in the item's message and, as before/after snapshots of only those writes, in `JobItem.appliedJson` (no automatic per-item rollback - the job-level undo reverses what landed, including the variants of a price write that got through before a later chunk failed).

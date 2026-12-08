@@ -5,6 +5,13 @@ import { setupTestDb } from "./test-db";
 import { createThrottler } from "./throttle.server";
 import type { GraphQLBody, WorkerAdmin } from "./throttle.server";
 
+import {
+  computeInverseItems,
+  createUndoJob,
+  latestUndoableJobId,
+  REVERSIBLE_ITEMS,
+} from "~/lib/undo";
+
 let db: PrismaClient;
 let cleanup: () => Promise<void>;
 let runApply: (typeof import("./apply.server"))["runApply"];
@@ -130,7 +137,10 @@ describe("runApply", () => {
     expect((await db.jobItem.findUnique({ where: { id: stale.id } }))?.status).toBe(
       "skipped_stale",
     );
-    expect((await db.jobItem.findUnique({ where: { id: failing.id } }))?.status).toBe("failed");
+    const failedItem = await db.jobItem.findUnique({ where: { id: failing.id } });
+    expect(failedItem?.status).toBe("failed");
+    // Nothing landed before the failure, so there is nothing for undo to reverse.
+    expect(failedItem?.appliedJson).toBeNull();
 
     const finished = await db.job.findUnique({ where: { id: job.id } });
     expect(finished?.status).toBe("completed_with_errors");
@@ -273,6 +283,77 @@ describe("runApply (read failures)", () => {
     expect((await db.job.findUnique({ where: { id: job.id } }))?.status).toBe(
       "completed_with_errors",
     );
+  });
+});
+
+describe("runApply (partial item failures)", () => {
+  it("records the writes that landed before a later mutation failed", async () => {
+    const job = await db.job.create({
+      data: { shop: "test.myshopify.com", type: "edit", status: "queued", totalItems: 1 },
+    });
+    const item = await db.jobItem.create({
+      data: {
+        jobId: job.id,
+        productGid: "gid://p/820",
+        productTitle: "Product 820",
+        status: "pending",
+        beforeJson: JSON.stringify({
+          variants: [{ id: "gid://v/820", price: "10.00" }],
+          status: "ACTIVE",
+        }),
+        afterJson: JSON.stringify({
+          variants: [{ id: "gid://v/820", price: "11.00" }],
+          status: "DRAFT",
+        }),
+      },
+    });
+    const admin = makeAdmin(
+      { "gid://p/820": { status: "ACTIVE", variants: [{ id: "gid://v/820", price: "10.00" }] } },
+      "gid://p/820",
+    );
+
+    await runApply(job, admin, createThrottler());
+
+    const failed = await db.jobItem.findUnique({ where: { id: item.id } });
+    expect(failed?.status).toBe("failed");
+    expect(failed?.message).toBe("status: Status cannot be changed. (already applied: price)");
+    expect(JSON.parse(failed?.appliedJson ?? "null")).toEqual({
+      before: { variants: [{ id: "gid://v/820", price: "10.00" }] },
+      after: { variants: [{ id: "gid://v/820", price: "11.00" }] },
+    });
+
+    // The job's undo reverses the price that landed, and nothing else.
+    const finished = await db.job.findUniqueOrThrow({ where: { id: job.id } });
+    expect(finished.successCount).toBe(0);
+    expect(await latestUndoableJobId(db, job.shop)).toBe(job.id);
+    const reversible = await db.jobItem.findMany({ where: { jobId: job.id, ...REVERSIBLE_ITEMS } });
+    const created = await createUndoJob(db, job.shop, job.id, computeInverseItems(reversible));
+    if (created.kind !== "created") throw new Error("undo was not created");
+    const undoJob = await db.job.update({
+      where: { id: created.jobId },
+      data: { status: "queued" },
+    });
+
+    const writes: unknown[] = [];
+    const undoAdmin = makeAdmin({
+      "gid://p/820": { status: "ACTIVE", variants: [{ id: "gid://v/820", price: "11.00" }] },
+    });
+    await runApply(
+      undoJob,
+      {
+        graphql: async (query, options) => {
+          if (query.includes("mutation")) writes.push(options?.variables);
+          return undoAdmin.graphql(query, options);
+        },
+      },
+      createThrottler(),
+    );
+
+    expect(writes).toEqual([
+      { productId: "gid://p/820", variants: [{ id: "gid://v/820", price: "10.00" }] },
+    ]);
+    expect((await db.job.findUnique({ where: { id: undoJob.id } }))?.status).toBe("completed");
+    expect((await db.job.findUnique({ where: { id: job.id } }))?.undoneByJobId).toBe(undoJob.id);
   });
 });
 
@@ -723,6 +804,11 @@ describe("runApply (cancel)", () => {
       expect(failed?.message).toBe(
         "price: Price is invalid. (already applied: price (250 of 300 variants))",
       );
+      // Only the first chunk landed, so only those 250 variants are undoable.
+      const landed = JSON.parse(failed?.appliedJson ?? "null");
+      expect(landed.after.variants).toHaveLength(250);
+      expect(landed.after.variants[249]).toEqual({ id: "gid://v/big-249", price: "12.00" });
+      expect(landed.before.variants).toEqual(live.slice(0, 250));
     });
   });
 });

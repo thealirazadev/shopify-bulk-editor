@@ -201,6 +201,7 @@ model JobItem {
                        // skipped_unchanged | invalid
   message      String? // failure/skip reason or validation error
   attemptedAt  DateTime? // set just before the item's first write
+  appliedJson  String?   // failed item: before/after of the writes that landed
 
   @@index([jobId, status])
 }

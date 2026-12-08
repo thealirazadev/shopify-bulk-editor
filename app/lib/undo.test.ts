@@ -47,6 +47,34 @@ describe("computeInverseItems", () => {
     expect(result).toHaveLength(1);
   });
 
+  it("reverses only the writes that landed on a failed item", () => {
+    const failed = item({
+      status: "failed",
+      beforeJson: JSON.stringify({
+        variants: [{ id: "gid://v/1", price: "10.00" }],
+        status: "ACTIVE",
+      }),
+      afterJson: JSON.stringify({
+        variants: [{ id: "gid://v/1", price: "11.00" }],
+        status: "DRAFT",
+      }),
+      appliedJson: JSON.stringify({
+        before: { variants: [{ id: "gid://v/1", price: "10.00" }] },
+        after: { variants: [{ id: "gid://v/1", price: "11.00" }] },
+      }),
+    });
+    expect(computeInverseItems([failed])).toEqual([
+      {
+        productGid: "gid://p/1",
+        productTitle: "One",
+        // The status write never landed, so the undo neither restores nor
+        // stale-checks it.
+        before: { variants: [{ id: "gid://v/1", price: "11.00" }] },
+        after: { variants: [{ id: "gid://v/1", price: "10.00" }] },
+      },
+    ]);
+  });
+
   it("ignores items missing snapshots", () => {
     expect(computeInverseItems([item({ beforeJson: null })])).toHaveLength(0);
   });
@@ -277,6 +305,39 @@ describe("latestUndoableJobId", () => {
     // A later completed-but-all-skipped job (0 applied) must not shadow it either.
     await job({ shop, successCount: 0, finishedAt: new Date("2026-03-01T00:00:00Z") });
     expect(await latestUndoableJobId(db, shop)).toBe(applied.id);
+  });
+
+  it("counts a job whose only writes landed on items that then failed", async () => {
+    const shop = "partial-shop.myshopify.com";
+    await job({ shop, finishedAt: new Date("2026-01-01T00:00:00Z") });
+    const partial = await job({
+      shop,
+      status: "completed_with_errors",
+      successCount: 0,
+      failedCount: 1,
+      finishedAt: new Date("2026-02-01T00:00:00Z"),
+    });
+    await db.jobItem.create({
+      data: {
+        jobId: partial.id,
+        productGid: "gid://p/1",
+        productTitle: "One",
+        status: "failed",
+        appliedJson: JSON.stringify({ before: { status: "ACTIVE" }, after: { status: "DRAFT" } }),
+      },
+    });
+    // A later job whose failed item wrote nothing does not count.
+    const nothing = await job({
+      shop,
+      status: "completed_with_errors",
+      successCount: 0,
+      failedCount: 1,
+      finishedAt: new Date("2026-03-01T00:00:00Z"),
+    });
+    await db.jobItem.create({
+      data: { jobId: nothing.id, productGid: "gid://p/2", productTitle: "Two", status: "failed" },
+    });
+    expect(await latestUndoableJobId(db, shop)).toBe(partial.id);
   });
 });
 

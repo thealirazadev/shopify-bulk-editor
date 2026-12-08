@@ -205,6 +205,10 @@ async function applyItem(
   }
 
   const applied: string[] = [];
+  // What has landed so far, for a failure part-way through (see failItem).
+  const landed: LandedWrites = { before: {}, after: {} };
+  const fail = (field: string, message: string, done: string[] = applied) =>
+    failItem(item.id, field, message, done, landed);
 
   try {
     if (after.variants) {
@@ -227,9 +231,10 @@ async function applyItem(
         if (error) {
           const partial =
             written > 0 ? [`price (${written} of ${after.variants.length} variants)`] : [];
-          return failItem(item.id, "price", error, [...applied, ...partial]);
+          return fail("price", error, [...applied, ...partial]);
         }
         written += variants.length;
+        landPrices(landed, before, variants);
       }
       applied.push("price");
     }
@@ -243,8 +248,9 @@ async function applyItem(
         { input: { id: item.productGid, status: after.status } },
       );
       const error = firstError(data.productUpdate.userErrors);
-      if (error) return failItem(item.id, "status", error, applied);
+      if (error) return fail("status", error);
       applied.push("status");
+      land(landed, { status: before.status }, { status: after.status });
     }
 
     if (after.tags && before.tags) {
@@ -254,6 +260,8 @@ async function applyItem(
       // landed, and re-resolving would then record an empty delta.
       let added: string[];
       let removed: string[];
+      let tagsBefore = before.tags;
+      let tagsAfter = after.tags;
       if (before.tags.resolved) {
         added = after.tags.list.filter((entry) => !before.tags!.list.includes(entry));
         removed = before.tags.list.filter((entry) => !after.tags!.list.includes(entry));
@@ -261,6 +269,8 @@ async function applyItem(
         const change = resolveTagChange(before.tags, after.tags, read.node.tags ?? []);
         added = change.add;
         removed = change.remove;
+        tagsBefore = change.before;
+        tagsAfter = change.after;
         const tagsOnly = !after.variants && after.status === undefined && !after.metafield;
         if (tagsOnly && added.length === 0 && removed.length === 0) {
           return markItem(item.id, "skipped_unchanged", "Tags already match the preview.");
@@ -282,7 +292,11 @@ async function applyItem(
           { id: item.productGid, tags: added },
         );
         const error = firstError(data.tagsAdd.userErrors);
-        if (error) return failItem(item.id, "tags", error, applied);
+        if (error) return fail("tags", error);
+        // Undo of the resolved change is safe once any part of it landed: it
+        // removes what was added, and re-adding tags that were never removed
+        // is a no-op.
+        land(landed, { tags: tagsBefore }, { tags: tagsAfter });
       }
       if (removed.length > 0) {
         const data = await runGraphql<{ tagsRemove: { userErrors: UserError[] } }>(
@@ -293,7 +307,8 @@ async function applyItem(
           { id: item.productGid, tags: removed },
         );
         const error = firstError(data.tagsRemove.userErrors);
-        if (error) return failItem(item.id, "tags", error, applied);
+        if (error) return fail("tags", error);
+        land(landed, { tags: tagsBefore }, { tags: tagsAfter });
       }
       applied.push("tags");
     }
@@ -319,7 +334,7 @@ async function applyItem(
           },
         );
         const error = firstError(data.metafieldsDelete.userErrors);
-        if (error) return failItem(item.id, "metafield", error, applied);
+        if (error) return fail("metafield", error);
       } else {
         const data = await runGraphql<{ metafieldsSet: { userErrors: UserError[] } }>(
           admin,
@@ -339,9 +354,10 @@ async function applyItem(
           },
         );
         const error = firstError(data.metafieldsSet.userErrors);
-        if (error) return failItem(item.id, "metafield", error, applied);
+        if (error) return fail("metafield", error);
       }
       applied.push("metafield");
+      land(landed, { metafield: before.metafield }, { metafield: after.metafield });
     }
 
     return markItem(item.id, "applied", null);
@@ -352,13 +368,53 @@ async function applyItem(
       itemId: item.id,
       error: error instanceof Error ? error.message : String(error),
     });
-    return failItem(item.id, "apply", "The update could not be completed.", applied);
+    return fail("apply", "The update could not be completed.");
   }
 }
 
-function failItem(id: string, field: string, message: string, applied: string[]): Promise<string> {
+// Before/after snapshots restricted to the writes that landed for an item.
+interface LandedWrites {
+  before: Snapshot;
+  after: Snapshot;
+}
+
+// Record landed product-level fields (status, tags, metafield).
+function land(landed: LandedWrites, before: Snapshot, after: Snapshot): void {
+  Object.assign(landed.before, before);
+  Object.assign(landed.after, after);
+}
+
+// Record one landed chunk of price writes, with each variant's staged before.
+function landPrices(landed: LandedWrites, before: Snapshot, chunk: Variant[]): void {
+  const beforeById = new Map((before.variants ?? []).map((variant) => [variant.id, variant]));
+  landed.before.variants = [
+    ...(landed.before.variants ?? []),
+    ...chunk.map((variant) => beforeById.get(variant.id) ?? variant),
+  ];
+  landed.after.variants = [
+    ...(landed.after.variants ?? []),
+    ...chunk.map((variant) => ({ id: variant.id, price: variant.price })),
+  ];
+}
+
+// Fail an item, keeping what already landed: the message names it for the
+// merchant, and appliedJson lets the job's undo reverse it (a failed item is
+// otherwise left out of undo). A write in flight when an exception was thrown
+// is not recorded, so undo never "restores" a value that was not changed.
+async function failItem(
+  id: string,
+  field: string,
+  message: string,
+  applied: string[],
+  landed: LandedWrites,
+): Promise<string> {
   const suffix = applied.length > 0 ? ` (already applied: ${applied.join(", ")})` : "";
-  return markItem(id, "failed", `${field}: ${message}${suffix}`);
+  const appliedJson = Object.keys(landed.after).length > 0 ? JSON.stringify(landed) : null;
+  await db.jobItem.update({
+    where: { id },
+    data: { status: "failed", message: `${field}: ${message}${suffix}`, appliedJson },
+  });
+  return "failed";
 }
 
 // Recompute the job's counts from its items. Used to seed live progress at the

@@ -103,6 +103,10 @@ model JobItem {
   // Set just before the item's first write. A pending item that has it was
   // interrupted mid-apply, so its live values may already be the after-values.
   attemptedAt  DateTime?
+  // For a failed item only: {"before":..., "after":...} snapshots of the writes
+  // that landed before the failure, so undo can reverse them. Null when the
+  // item failed before writing anything (or did not fail).
+  appliedJson  String?
 
   @@index([jobId, status])
 }

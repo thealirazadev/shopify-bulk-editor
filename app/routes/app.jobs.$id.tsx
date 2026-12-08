@@ -37,6 +37,7 @@ import {
   computeInverseItems,
   createUndoJob,
   latestUndoableJobId,
+  REVERSIBLE_ITEMS,
   undoEligibility,
   UNDOABLE_JOB_TYPES,
 } from "~/lib/undo";
@@ -172,7 +173,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
   }
 
   const appliedItems = await db.jobItem.findMany({
-    where: { jobId: job.id, status: "applied" },
+    where: { jobId: job.id, ...REVERSIBLE_ITEMS },
   });
   const undoItems = computeInverseItems(appliedItems);
   if (undoItems.length === 0) {

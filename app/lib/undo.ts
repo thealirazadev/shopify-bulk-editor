@@ -59,8 +59,9 @@ export async function latestUndoableJobId(
       status: { in: UNDOABLE_JOB_STATUSES as string[] },
       // A job that applied nothing (all skipped, or canceled before its first
       // item) has nothing to undo, so it must not become the "latest" and block
-      // undo of the job that actually changed products.
-      successCount: { gt: 0 },
+      // undo of the job that actually changed products. A failed item whose
+      // first writes landed did change its product, so it counts too.
+      OR: [{ successCount: { gt: 0 } }, { items: { some: REVERSIBLE_FAILED_ITEM } }],
     },
     orderBy: { finishedAt: "desc" },
     select: { id: true },
@@ -68,12 +69,20 @@ export async function latestUndoableJobId(
   return latest?.id ?? null;
 }
 
+// A failed item that wrote something before it failed (see apply.server.ts).
+const REVERSIBLE_FAILED_ITEM = { status: "failed", appliedJson: { not: null } };
+
+// The items of a job that undo reverses: applied ones, and failed ones whose
+// first writes landed. Use as a `jobItem.findMany` filter next to the job id.
+export const REVERSIBLE_ITEMS = { OR: [{ status: "applied" }, REVERSIBLE_FAILED_ITEM] };
+
 export interface AppliedItem {
   productGid: string;
   productTitle: string;
   status: string;
   beforeJson: string | null;
   afterJson: string | null;
+  appliedJson?: string | null;
 }
 
 export interface UndoItem {
@@ -83,17 +92,26 @@ export interface UndoItem {
   after: Snapshot;
 }
 
-// Build inverse items from a completed job's items. Only `applied` items are
-// reversible; everything else (failed, skipped, invalid) is ignored.
+// Build inverse items from a completed job's items. `applied` items are
+// reversed in full; a `failed` item only for the writes that landed before it
+// failed (its appliedJson). Everything else (skipped, invalid) is ignored.
 export function computeInverseItems(items: AppliedItem[]): UndoItem[] {
   const out: UndoItem[] = [];
 
   for (const item of items) {
-    if (item.status !== "applied") continue;
-    if (!item.beforeJson || !item.afterJson) continue;
-
-    const originalBefore = JSON.parse(item.beforeJson) as Snapshot;
-    const originalAfter = JSON.parse(item.afterJson) as Snapshot;
+    let originalBefore: Snapshot;
+    let originalAfter: Snapshot;
+    if (item.status === "applied") {
+      if (!item.beforeJson || !item.afterJson) continue;
+      originalBefore = JSON.parse(item.beforeJson) as Snapshot;
+      originalAfter = JSON.parse(item.afterJson) as Snapshot;
+    } else if (item.status === "failed" && item.appliedJson) {
+      const landed = JSON.parse(item.appliedJson) as { before: Snapshot; after: Snapshot };
+      originalBefore = landed.before;
+      originalAfter = landed.after;
+    } else {
+      continue;
+    }
 
     out.push({
       productGid: item.productGid,

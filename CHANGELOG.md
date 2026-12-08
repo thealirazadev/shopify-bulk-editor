@@ -41,6 +41,15 @@ No versioned release has been tagged yet; everything below is unreleased and dev
 
 ### Fixed
 
+- Undo now reverses writes that landed on an item before a later write for the same product
+  failed (for example a price change followed by a rejected status change). They were named in
+  the item's message but left out of undo, and a job whose only writes were of that kind could not
+  be undone at all.
+- A product read that still fails after retries now fails that item instead of the whole job, so
+  later items are still applied and the job stays undoable.
+- A CSV import row whose variant is not on its product marks the product invalid at staging,
+  instead of previewing the change from $0.00 and then skipping the whole product at apply.
+
 - Re-importing an exported CSV no longer rewrites tags that start with a formula trigger
   character: import now removes the quote that the export's formula guard adds.
 - Webhooks are subscribed only in `shopify.app.toml`; the duplicate per-shop registration in
