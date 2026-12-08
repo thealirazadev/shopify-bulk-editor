@@ -147,9 +147,14 @@ and `csv-parse` rather than hand-split lines.
 
 ## 11. Money is rounded half away from zero
 
-`roundHalfUp2` scales to cents and rounds half away from zero with a small epsilon so binary
-floating point (for example `1.005`) does not round the wrong way, and every computed price is
-normalized with `toFixed(2)`. A percentage or amount adjustment that would produce a negative
+`roundHalfUp` scales to the currency's minor unit and rounds half away from zero with a small
+epsilon so binary floating point (for example `1.005`) does not round the wrong way, and every
+computed price is normalized with `toFixed` to that many places. The places come from the shop
+currency read at staging (`currencyDecimals`, ISO 4217 minor units via `Intl`): 2 for most
+currencies, 0 for JPY, 3 for KWD, and 2 when the currency is unknown. Rounding a JPY price to
+cents used to write a value Shopify then rounded again, so the stored after-value drifted from
+the store and tripped the stale and undo checks. A CSV price still allows at most two decimals,
+and staging marks a row invalid when its price has more decimals than the currency keeps. A percentage or amount adjustment that would produce a negative
 price flags the row as invalid in the preview, and invalid rows are excluded from apply.
 
 ## 12. Saved state is parsed defensively

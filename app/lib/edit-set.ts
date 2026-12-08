@@ -235,23 +235,50 @@ export interface ItemComputation {
   message?: string;
 }
 
-// Round half away from zero to 2 decimals, guarding binary-float error.
-export function roundHalfUp2(amount: number): number {
-  const scaled = amount * 100;
+// Decimal places Shopify keeps for a price in this currency: the ISO 4217
+// minor units (JPY 0, USD 2, KWD 3). Rounding to anything else makes the stored
+// after-value drift from what the store keeps, which later trips the stale and
+// undo checks. Falls back to 2 when the code is missing or unknown.
+export const DEFAULT_PRICE_DECIMALS = 2;
+
+export function currencyDecimals(currencyCode: string | null | undefined): number {
+  if (!currencyCode) return DEFAULT_PRICE_DECIMALS;
+  try {
+    const digits = new Intl.NumberFormat("en", {
+      style: "currency",
+      currency: currencyCode,
+    }).resolvedOptions().maximumFractionDigits;
+    return typeof digits === "number" && digits >= 0 && digits <= 4
+      ? digits
+      : DEFAULT_PRICE_DECIMALS;
+  } catch {
+    return DEFAULT_PRICE_DECIMALS;
+  }
+}
+
+// Round half away from zero to `decimals` places, guarding binary-float error.
+export function roundHalfUp(amount: number, decimals: number): number {
+  const factor = 10 ** decimals;
+  const scaled = amount * factor;
   const rounded = Math.sign(scaled) * Math.round(Math.abs(scaled) + 1e-9);
-  return rounded / 100;
+  return rounded / factor;
 }
 
-function fmt(price: string | number): string {
-  return roundHalfUp2(Number(price)).toFixed(2);
+// Round half away from zero to 2 decimals.
+export function roundHalfUp2(amount: number): number {
+  return roundHalfUp(amount, 2);
 }
 
-function computePriceNumber(currentPrice: string, op: PriceOperation): number {
+function fmt(price: string | number, decimals: number): string {
+  return roundHalfUp(Number(price), decimals).toFixed(decimals);
+}
+
+function computePriceNumber(currentPrice: string, op: PriceOperation, decimals: number): number {
   const base = Number(currentPrice);
   const value = Number(op.value);
-  if (op.op === "set") return roundHalfUp2(value);
-  if (op.op === "adjust_percent") return roundHalfUp2(base * (1 + value / 100));
-  return roundHalfUp2(base + value);
+  if (op.op === "set") return roundHalfUp(value, decimals);
+  if (op.op === "adjust_percent") return roundHalfUp(base * (1 + value / 100), decimals);
+  return roundHalfUp(base + value, decimals);
 }
 
 export function applyTagOp(current: string[], op: "add" | "remove", tag: string): TagSnapshot {
@@ -300,8 +327,13 @@ export function resolveTagChange(
 }
 
 // Compute a product's before/after snapshot for an edit set. Absolute values
-// only; relative adjustments are resolved here at staging time.
-export function computeItem(current: ProductState, editSet: EditSet): ItemComputation {
+// only; relative adjustments are resolved here at staging time. Prices are
+// rounded to `priceDecimals`, the shop currency's decimal places.
+export function computeItem(
+  current: ProductState,
+  editSet: EditSet,
+  priceDecimals: number = DEFAULT_PRICE_DECIMALS,
+): ItemComputation {
   const before: Snapshot = {};
   const after: Snapshot = {};
   let changed = false;
@@ -312,12 +344,12 @@ export function computeItem(current: ProductState, editSet: EditSet): ItemComput
       before.variants = current.variants.map((variant) => ({ ...variant }));
       const nextVariants: VariantPrice[] = [];
       for (const variant of current.variants) {
-        const nextNumber = computePriceNumber(variant.price, op);
+        const nextNumber = computePriceNumber(variant.price, op, priceDecimals);
         if (nextNumber < 0) {
           invalidMessage = "A resulting price would be negative.";
         }
-        const nextPrice = nextNumber.toFixed(2);
-        if (fmt(variant.price) !== nextPrice) changed = true;
+        const nextPrice = nextNumber.toFixed(priceDecimals);
+        if (fmt(variant.price, priceDecimals) !== nextPrice) changed = true;
         nextVariants.push({ id: variant.id, price: nextPrice });
       }
       after.variants = nextVariants;

@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import {
   applyTagOp,
   computeItem,
+  currencyDecimals,
   resolveTagChange,
+  roundHalfUp,
   roundHalfUp2,
   validateEditSet,
 } from "./edit-set";
@@ -142,6 +144,67 @@ describe("roundHalfUp2", () => {
     expect(roundHalfUp2(21.989)).toBe(21.99);
     expect(roundHalfUp2(10)).toBe(10);
     expect(roundHalfUp2(0)).toBe(0);
+  });
+});
+
+describe("currencyDecimals", () => {
+  it("uses the ISO 4217 minor units of the shop currency", () => {
+    expect(currencyDecimals("USD")).toBe(2);
+    expect(currencyDecimals("JPY")).toBe(0);
+    expect(currencyDecimals("KWD")).toBe(3);
+  });
+
+  it("falls back to two decimals when the currency is unknown or missing", () => {
+    expect(currencyDecimals(null)).toBe(2);
+    expect(currencyDecimals(undefined)).toBe(2);
+    expect(currencyDecimals("")).toBe(2);
+    expect(currencyDecimals("NOT-A-CODE")).toBe(2);
+  });
+});
+
+describe("roundHalfUp", () => {
+  it("rounds half away from zero to the given decimals", () => {
+    expect(roundHalfUp(1357.5, 0)).toBe(1358);
+    expect(roundHalfUp(1357.4, 0)).toBe(1357);
+    expect(roundHalfUp(1.2345, 3)).toBe(1.235);
+    expect(roundHalfUp(10.005, 2)).toBe(10.01);
+  });
+});
+
+describe("computeItem price math in the shop currency", () => {
+  it("rounds to whole units for a zero-decimal currency (JPY)", () => {
+    const yen = state({ variants: [{ id: "gid://shopify/ProductVariant/1", price: "1234.0" }] });
+    const result = computeItem(
+      yen,
+      set([{ field: "price", op: "adjust_percent", value: "10" }]),
+      0,
+    );
+    expect(result.status).toBe("pending");
+    expect(result.after.variants).toEqual([
+      { id: "gid://shopify/ProductVariant/1", price: "1357" },
+    ]);
+  });
+
+  it("treats a zero-decimal price that rounds to the live one as unchanged", () => {
+    const yen = state({ variants: [{ id: "gid://shopify/ProductVariant/1", price: "1000.0" }] });
+    const result = computeItem(
+      yen,
+      set([{ field: "price", op: "adjust_amount", value: "0.4" }]),
+      0,
+    );
+    expect(result.status).toBe("skipped_unchanged");
+  });
+
+  it("keeps three decimals for a three-decimal currency (KWD)", () => {
+    const dinar = state({ variants: [{ id: "gid://shopify/ProductVariant/1", price: "1.235" }] });
+    const result = computeItem(
+      dinar,
+      set([{ field: "price", op: "adjust_percent", value: "10" }]),
+      3,
+    );
+    expect(result.after.variants).toEqual([
+      { id: "gid://shopify/ProductVariant/1", price: "1.359" },
+    ]);
   });
 });
 

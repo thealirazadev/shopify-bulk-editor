@@ -68,7 +68,7 @@ Server-side validation (`lib/edit-set.ts`):
 
 | Field | Ops | Value rules |
 | --- | --- | --- |
-| `price` | `set`, `adjust_percent`, `adjust_amount` | `set`: decimal ≥ 0. `adjust_percent`: -99 to 1000. `adjust_amount`: any decimal; a resulting price < 0 flags the item `invalid`. Results round half-up to 2 decimals. |
+| `price` | `set`, `adjust_percent`, `adjust_amount` | `set`: decimal ≥ 0. `adjust_percent`: -99 to 1000. `adjust_amount`: any decimal; a resulting price < 0 flags the item `invalid`. Results round half-up to the shop currency's decimal places (ISO 4217 minor units: 2 for most, 0 for JPY, 3 for KWD; 2 when unknown). |
 | `status` | `set` | One of `ACTIVE`, `DRAFT`, `ARCHIVED`. |
 | `tags` | `add`, `remove` | 1-255 chars, no commas, trimmed, non-empty. |
 | `metafield` | `set` | namespace/key: `[A-Za-z0-9_-]`, 2-64 chars. `type` one of `single_line_text_field`, `number_integer`, `number_decimal`, `boolean`; value must parse as that type. |
@@ -259,6 +259,7 @@ query ProductsPage($first: Int!, $after: String, $query: String) {
 
 ```graphql
 query StageProducts($first: Int!, $after: String, $query: String) {
+  shop { currencyCode }
   products(first: $first, after: $after, query: $query) {
     edges {
       node {
@@ -295,6 +296,10 @@ comparison always cover every variant. Product ids in a CSV that resolve to anot
 are reported as "Product not found in store." rather than failing the staging job, and a
 product whose rows name a variant that is not on it (deleted, or another product's variant) is
 marked `invalid` with that variant's id in the message instead of being previewed from no price.
+`shop { currencyCode }` costs 1 point and sets the decimal places computed prices are rounded to.
+An import row whose price has more decimals than that currency keeps (for example `1000.50` in a
+JPY store) is marked `invalid` at staging, because Shopify would round the written price and the
+stored after-value would no longer match the store at the stale and undo checks.
 
 ### Export: `StartExport` and `BulkOpStatus` (polling fallback)
 

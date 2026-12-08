@@ -11,7 +11,7 @@ import {
 import type { VariantConnection } from "./variants.server";
 
 import db from "~/db.server";
-import { computeItem, validateEditSet } from "~/lib/edit-set";
+import { computeItem, currencyDecimals, validateEditSet } from "~/lib/edit-set";
 import type { EditSet, ItemComputation, ProductState, Snapshot } from "~/lib/edit-set";
 import { compileFilter } from "~/lib/filters";
 import { JOB_ITEM_CAP } from "~/lib/jobs";
@@ -32,8 +32,11 @@ const PRODUCT_FIELDS = `
   metafield(namespace: $ns, key: $key) @include(if: $wantMetafield) { value type }
 `;
 
+// Both staging queries also read the shop currency, so prices are rounded to
+// the decimal places the store keeps for it.
 const STAGE_BY_QUERY = `#graphql
   query StageByQuery($first: Int!, $after: String, $query: String, $ns: String!, $key: String!, $wantMetafield: Boolean!) {
+    shop { currencyCode }
     products(first: $first, after: $after, query: $query, sortKey: TITLE) {
       edges { node { ${PRODUCT_FIELDS} } }
       pageInfo { hasNextPage endCursor }
@@ -43,6 +46,7 @@ const STAGE_BY_QUERY = `#graphql
 
 const STAGE_BY_IDS = `#graphql
   query StageByIds($ids: [ID!]!, $ns: String!, $key: String!, $wantMetafield: Boolean!) {
+    shop { currencyCode }
     nodes(ids: $ids) {
       ... on Product { ${PRODUCT_FIELDS} }
     }
@@ -63,11 +67,15 @@ interface StagedProduct extends ProductState {
   title: string;
 }
 
-interface StageNodesData {
+interface ShopCurrency {
+  shop?: { currencyCode?: string | null } | null;
+}
+
+interface StageNodesData extends ShopCurrency {
   nodes: (RawProduct | Record<string, never> | null)[];
 }
 
-interface StageQueryData {
+interface StageQueryData extends ShopCurrency {
   products: {
     edges: { node: RawProduct }[];
     pageInfo: { hasNextPage: boolean; endCursor: string | null };
@@ -116,15 +124,22 @@ function chunk<T>(items: T[], size: number): T[][] {
   return out;
 }
 
+interface Targets {
+  products: StagedProduct[];
+  // Null when the response carried no shop currency (prices then use 2 decimals).
+  currencyCode: string | null;
+}
+
 // Fetch every targeted product's live state for the selection.
 async function fetchTargets(
   selection: Selection,
   editSet: EditSet,
   admin: WorkerAdmin,
   throttle: Throttler,
-): Promise<StagedProduct[]> {
+): Promise<Targets> {
   const mf = metafieldVars(editSet);
   const results: StagedProduct[] = [];
+  let currencyCode: string | null = null;
 
   if (selection.mode === "explicit") {
     for (const ids of chunk(selection.productIds, ID_CHUNK)) {
@@ -132,13 +147,14 @@ async function fetchTargets(
         ids,
         ...mf,
       });
+      currencyCode ??= data.shop?.currencyCode ?? null;
       for (const node of data.nodes) {
         if (!isProductNode(node)) continue;
         const staged = await toStaged(node, admin, throttle);
         if (staged) results.push(staged);
       }
     }
-    return results;
+    return { products: results, currencyCode };
   }
 
   let after: string | null = null;
@@ -151,6 +167,7 @@ async function fetchTargets(
       STAGE_BY_QUERY,
       { first: STAGE_PAGE_SIZE, after, query: query || undefined, ...mf },
     );
+    currencyCode ??= data.shop?.currencyCode ?? null;
     for (const edge of data.products.edges) {
       const staged = await toStaged(edge.node, admin, throttle);
       if (staged) results.push(staged);
@@ -159,7 +176,13 @@ async function fetchTargets(
     if (results.length > JOB_ITEM_CAP) break;
   } while (after);
 
-  return results;
+  return { products: results, currencyCode };
+}
+
+// Decimal places in a price string, ignoring trailing zeros ("1200.00" has 0).
+function priceDecimals(price: string): number {
+  const fraction = price.split(".")[1] ?? "";
+  return fraction.replace(/0+$/, "").length;
 }
 
 // Live values for the fields an import row targets, used as the before-snapshot.
@@ -199,6 +222,7 @@ async function runImportStaging(job: Job, admin: WorkerAdmin, throttle: Throttle
   const items = await db.jobItem.findMany({ where: { jobId: job.id, status: "pending" } });
   const gids = [...new Set(items.map((item) => item.productGid))];
   const live = new Map<string, StagedProduct>();
+  let currencyCode: string | null = null;
 
   for (const ids of chunk(gids, ID_CHUNK)) {
     const data = await runGraphql<StageNodesData>(admin, throttle, "stage_nodes", STAGE_BY_IDS, {
@@ -207,12 +231,15 @@ async function runImportStaging(job: Job, admin: WorkerAdmin, throttle: Throttle
       key: "unused",
       wantMetafield: false,
     });
+    currencyCode ??= data.shop?.currencyCode ?? null;
     for (const node of data.nodes) {
       if (!isProductNode(node)) continue;
       const staged = await toStaged(node, admin, throttle);
       if (staged) live.set(staged.id, staged);
     }
   }
+
+  const decimals = currencyDecimals(currencyCode);
 
   for (const item of items) {
     const after = JSON.parse(item.afterJson ?? "{}") as Snapshot;
@@ -234,6 +261,20 @@ async function runImportStaging(job: Job, admin: WorkerAdmin, throttle: Throttle
       await db.jobItem.update({
         where: { id: item.id },
         data: { status: "invalid", message: `Variant ${missing.id} is not on this product.` },
+      });
+      continue;
+    }
+    // The file allows two decimals, but a zero-decimal currency (JPY) keeps
+    // none: Shopify would round the written price, and the stored after-value
+    // would then no longer match the store at the stale and undo checks.
+    const overPrecise = after.variants?.find((variant) => priceDecimals(variant.price) > decimals);
+    if (overPrecise) {
+      await db.jobItem.update({
+        where: { id: item.id },
+        data: {
+          status: "invalid",
+          message: `Price ${overPrecise.price} for variant ${overPrecise.id} has more decimal places than ${currencyCode} allows (${decimals}).`,
+        },
       });
       continue;
     }
@@ -278,7 +319,12 @@ export async function runStaging(job: Job, admin: WorkerAdmin, throttle: Throttl
   // Idempotent restart: clear any partially staged items first.
   await db.jobItem.deleteMany({ where: { jobId: job.id } });
 
-  const targets = await fetchTargets(selection, parsed.editSet, admin, throttle);
+  const { products: targets, currencyCode } = await fetchTargets(
+    selection,
+    parsed.editSet,
+    admin,
+    throttle,
+  );
   if (targets.length > JOB_ITEM_CAP) {
     await failJob(
       job.id,
@@ -288,8 +334,9 @@ export async function runStaging(job: Job, admin: WorkerAdmin, throttle: Throttl
     return;
   }
 
+  const decimals = currencyDecimals(currencyCode);
   const items = targets.map((target) => {
-    const computed: ItemComputation = computeItem(target, parsed.editSet);
+    const computed: ItemComputation = computeItem(target, parsed.editSet, decimals);
     return {
       jobId: job.id,
       productGid: target.id,

@@ -71,7 +71,12 @@ function priceText(variants: { price: string }[]): string {
   const amounts = variants.map((variant) => Number(variant.price));
   const min = Math.min(...amounts);
   const max = Math.max(...amounts);
-  return min === max ? min.toFixed(2) : `${min.toFixed(2)}–${max.toFixed(2)}`;
+  // At least two places, more when the shop currency keeps them (KWD 1.359).
+  const places = Math.max(
+    2,
+    ...variants.map((variant) => (variant.price.split(".")[1] ?? "").length),
+  );
+  return min === max ? min.toFixed(places) : `${min.toFixed(places)}–${max.toFixed(places)}`;
 }
 
 function changeRows(before: Snapshot, after: Snapshot): ChangeRow[] {

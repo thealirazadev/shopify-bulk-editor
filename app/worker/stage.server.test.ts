@@ -51,7 +51,12 @@ function productNode(product: LiveProduct) {
 // ProductVariantsPage reads. `otherNodes` are ids of non-product objects,
 // which `nodes(ids:)` returns as an empty object. `calls` records every query
 // name with its page-size variable.
-function nodesAdmin(products: LiveProduct[], otherNodes: string[] = []) {
+// `currencyCode`, when given, is returned as the shop's currency.
+function nodesAdmin(
+  products: LiveProduct[],
+  otherNodes: string[] = [],
+  currencyCode: string | null = null,
+) {
   const byId = new Map(products.map((product) => [product.id, product]));
   const calls: string[] = [];
   const admin: WorkerAdmin = {
@@ -93,6 +98,9 @@ function nodesAdmin(products: LiveProduct[], otherNodes: string[] = []) {
             ? { variants: variantPage(product, Number(vars.after), vars.first ?? 0) }
             : null,
         };
+      }
+      if (currencyCode && (query.includes("StageByIds") || query.includes("StageByQuery"))) {
+        data.shop = { currencyCode };
       }
       const body: GraphQLBody = { data, ...COST };
       return { json: async () => body };
@@ -249,6 +257,134 @@ describe("runStaging (edit)", () => {
     const idsAdmin = nodesAdmin(products);
     await runStaging(byIds, idsAdmin, createThrottler());
     expect(idsAdmin.calls).toEqual([`StageByIds:${PRODUCTS_PER_PAGE}`, "StageByIds:5"]);
+  });
+});
+
+describe("runStaging in the shop currency", () => {
+  it("rounds edit prices to whole units for a zero-decimal currency", async () => {
+    const job = await db.job.create({
+      data: {
+        shop: "test.myshopify.com",
+        type: "edit",
+        status: "staging",
+        editSetJson: JSON.stringify({
+          operations: [{ field: "price", op: "adjust_percent", value: "10" }],
+        }),
+        selectionJson: JSON.stringify({ mode: "explicit", productIds: ["gid://p/yen"] }),
+      },
+    });
+    const admin = nodesAdmin(
+      [
+        {
+          id: "gid://p/yen",
+          title: "Yen",
+          status: "ACTIVE",
+          tags: [],
+          variants: [{ id: "gid://v/yen", price: "1234.0" }],
+        },
+      ],
+      [],
+      "JPY",
+    );
+
+    await runStaging(job, admin, createThrottler());
+
+    const [item] = await db.jobItem.findMany({ where: { jobId: job.id } });
+    expect(JSON.parse(item.afterJson ?? "{}").variants).toEqual([
+      { id: "gid://v/yen", price: "1357" },
+    ]);
+  });
+
+  it("keeps three decimals for a three-decimal currency", async () => {
+    const job = await db.job.create({
+      data: {
+        shop: "test.myshopify.com",
+        type: "edit",
+        status: "staging",
+        editSetJson: JSON.stringify({
+          operations: [{ field: "price", op: "adjust_percent", value: "10" }],
+        }),
+        selectionJson: JSON.stringify({ mode: "filter", filter: {} }),
+      },
+    });
+    const admin = nodesAdmin(
+      [
+        {
+          id: "gid://p/kwd",
+          title: "Dinar",
+          status: "ACTIVE",
+          tags: [],
+          variants: [{ id: "gid://v/kwd", price: "1.235" }],
+        },
+      ],
+      [],
+      "KWD",
+    );
+
+    await runStaging(job, admin, createThrottler());
+
+    const [item] = await db.jobItem.findMany({ where: { jobId: job.id } });
+    expect(JSON.parse(item.afterJson ?? "{}").variants).toEqual([
+      { id: "gid://v/kwd", price: "1.359" },
+    ]);
+  });
+
+  it("marks an import row invalid when its price has more decimals than the currency keeps", async () => {
+    const job = await db.job.create({
+      data: { shop: "test.myshopify.com", type: "csv_import", status: "staging" },
+    });
+    await db.jobItem.createMany({
+      data: [
+        {
+          jobId: job.id,
+          productGid: "gid://p/y1",
+          productTitle: "Fraction",
+          status: "pending",
+          afterJson: JSON.stringify({ variants: [{ id: "gid://v/y1", price: "1000.50" }] }),
+        },
+        {
+          jobId: job.id,
+          productGid: "gid://p/y2",
+          productTitle: "Whole",
+          status: "pending",
+          afterJson: JSON.stringify({ variants: [{ id: "gid://v/y2", price: "1200.00" }] }),
+        },
+      ],
+    });
+    const admin = nodesAdmin(
+      [
+        {
+          id: "gid://p/y1",
+          title: "Fraction",
+          status: "ACTIVE",
+          tags: [],
+          variants: [{ id: "gid://v/y1", price: "1000.0" }],
+        },
+        {
+          id: "gid://p/y2",
+          title: "Whole",
+          status: "ACTIVE",
+          tags: [],
+          variants: [{ id: "gid://v/y2", price: "1000.0" }],
+        },
+      ],
+      [],
+      "JPY",
+    );
+
+    await runStaging(job, admin, createThrottler());
+
+    const fraction = await db.jobItem.findFirst({
+      where: { jobId: job.id, productGid: "gid://p/y1" },
+    });
+    const whole = await db.jobItem.findFirst({
+      where: { jobId: job.id, productGid: "gid://p/y2" },
+    });
+    expect(fraction?.status).toBe("invalid");
+    expect(fraction?.message).toBe(
+      "Price 1000.50 for variant gid://v/y1 has more decimal places than JPY allows (0).",
+    );
+    expect(whole?.status).toBe("pending");
   });
 });
 
