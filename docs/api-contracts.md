@@ -159,7 +159,7 @@ Renders by job status: `draft` → edit-set builder; `staging` → progress (pol
 - **Returns:** job summary + `items` page + `counts` per item status. For `csv_import` jobs the preview also includes `invalid` items with their `csvRow` and message, and `duplicateOfJobId` when the file hash matches a previously applied import.
 
 ### `POST /app/edits/:id` - intents
-- `stage` - `editSetJson`. Valid only from `draft` or `staged` (re-stage after changing operations). Validates operations, sets `staging`, worker takes over. Returns `{ "ok": true }`.
+- `stage` - `editSetJson`. Valid only for an `edit` job in `draft` or `staged` (re-stage after changing operations). Validates operations, sets `staging`, worker takes over. Returns `{ "ok": true }`. An `undo` or `csv_import` job has no edit set to change and gets `CONFLICT`.
 - `apply` - Valid only from `staged`. Transitions to `queued`. Returns `{ "ok": true }`. Double-submit is safe: the second request hits a non-`staged` job and gets `CONFLICT`.
 - `discard` - Valid from `draft`/`staged`. Sets `discarded`. Returns `{ "ok": true }`.
 

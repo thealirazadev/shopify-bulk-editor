@@ -10,10 +10,13 @@
 
 import db from "~/db.server";
 
-// draft|staged -> staging: (re)stage the job with a validated edit set.
+// draft|staged -> staging: (re)stage an edit job with a validated edit set.
+// Only edit jobs carry an edit set. A staged undo or CSV import job has its
+// items written when it is created, so re-staging one would attach an edit set
+// it never uses and, for an undo, send it to a staging path that fails it.
 export async function markStaging(shop: string, jobId: string, editSetJson: string) {
   const updated = await db.job.updateMany({
-    where: { id: jobId, shop, status: { in: ["draft", "staged"] } },
+    where: { id: jobId, shop, type: "edit", status: { in: ["draft", "staged"] } },
     data: {
       editSetJson,
       status: "staging",

@@ -99,6 +99,27 @@ describe("claimNextJob", () => {
     expect(again?.status).toBe("staging");
   });
 
+  it("refuses to re-stage a staged undo or import job", async () => {
+    const heartbeatAt = new Date();
+    const undo = await db.job.create({
+      data: { shop: SHOP, type: "undo", status: "staged", heartbeatAt },
+    });
+    const csvImport = await db.job.create({
+      data: { shop: SHOP, type: "csv_import", status: "staged", heartbeatAt },
+    });
+
+    expect(await markStaging(SHOP, undo.id, EDIT_SET)).toBe(false);
+    expect(await markStaging(SHOP, csvImport.id, EDIT_SET)).toBe(false);
+
+    for (const job of [undo, csvImport]) {
+      const after = await db.job.findUnique({ where: { id: job.id } });
+      expect(after?.status).toBe("staged");
+      expect(after?.editSetJson).toBeNull();
+      expect(after?.heartbeatAt?.getTime()).toBe(heartbeatAt.getTime());
+    }
+    expect(await claimNextJob()).toBeNull();
+  });
+
   it("does not claim a job another worker heartbeated recently", async () => {
     await db.job.create({
       data: { shop: SHOP, type: "edit", status: "running", heartbeatAt: new Date() },

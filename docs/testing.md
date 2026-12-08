@@ -19,8 +19,8 @@ The load-bearing modules, all pure or mockable at the boundary:
 ### Integration tests (Vitest, real SQLite, mocked admin client)
 
 - Worker lifecycle: claim `queued` job, process items, counts add up, terminal status correct for full success / partial failure / infra failure.
-- Claiming: a job that was staged and then applied (or re-staged) is claimed straight away, a recently heartbeated job is left alone, stale `staging`/`queued`/`running` work is recovered, running exports are never re-claimed, and two concurrent claimers cannot both win.
-- Guarded status transitions: double-apply and apply-from-wrong-state rejected.
+- Claiming: a job that was staged and then applied (or re-staged) is claimed straight away, a recently heartbeated job is left alone, staging refreshes its heartbeat between page reads and stops without writing when another worker took the job over, stale `staging`/`queued`/`running` work is recovered, running exports are never re-claimed, and two concurrent claimers cannot both win.
+- Guarded status transitions: double-apply, apply-from-wrong-state, and re-staging a staged undo or import job rejected.
 - Resume: job with `applied` and `pending` items resumes without touching `applied` ones; an item interrupted after a write landed (stamped `attemptedAt`) finishes as `applied`, while an unstamped item already at its target is still `skipped_stale`.
 - Stale-skip: mocked live read differing from `beforeJson` yields `skipped_stale`.
 - Undo eligibility: latest-job-only, already-undone rejection.
