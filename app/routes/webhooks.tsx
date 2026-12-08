@@ -3,7 +3,7 @@ import type { ActionFunctionArgs } from "react-router";
 import db from "~/db.server";
 import { logger } from "~/lib/logger.server";
 import { redactShopData } from "~/lib/shop-redact.server";
-import { actionForTopic } from "~/lib/webhook-topics";
+import { actionForTopic, payloadMatchesShop, scopeFromPayload } from "~/lib/webhook-topics";
 import { authenticate } from "~/shopify.server";
 import { completeExportByGid } from "~/worker/export.server";
 
@@ -15,10 +15,19 @@ const ACTIVE_JOB_STATUSES = ["queued", "running", "staging", "staged", "draft"];
 export async function action({ request }: ActionFunctionArgs) {
   const { topic, shop, payload } = await authenticate.webhook(request);
 
+  const webhookAction = actionForTopic(topic);
+
   logger.info("webhook received", { shop, topic });
 
+  if (!payloadMatchesShop(webhookAction, payload, shop)) {
+    // Retrying cannot change a signed body, so acknowledge and do nothing.
+    logger.warn("webhook shop does not match its payload; ignored", { shop, topic });
+
+    return new Response(null, { status: 200 });
+  }
+
   try {
-    switch (actionForTopic(topic)) {
+    switch (webhookAction) {
       case "uninstall": {
         await db.session.deleteMany({ where: { shop } });
         await db.job.updateMany({
@@ -30,12 +39,14 @@ export async function action({ request }: ActionFunctionArgs) {
       }
 
       case "update-scope": {
-        const scopes = (payload as { current?: string[] }).current;
+        const scope = scopeFromPayload(payload);
 
-        if (scopes) {
-          await db.session.updateMany({ where: { shop }, data: { scope: scopes.join(",") } });
+        if (scope === null) {
+          logger.warn("scopes update without a current scope list; ignored", { shop, topic });
+          break;
         }
 
+        await db.session.updateMany({ where: { shop }, data: { scope } });
         break;
       }
 

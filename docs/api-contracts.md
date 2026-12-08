@@ -188,14 +188,16 @@ Streams the export CSV (`Content-Type: text/csv`, attachment filename `products-
 ### `POST /webhooks` - `webhooks.tsx`
 HMAC via `authenticate.webhook(request)`; invalid HMAC → `401`, logged. Unknown topics → `200`, logged at `warn`. Handler failures that should be retried → `500`.
 
+The shop and topic headers are not covered by the HMAC, which signs the body only. Before a topic that deletes data runs, the signed body must name the header's shop (`myshopify_domain` for `APP_UNINSTALLED`, `shop_domain` for `SHOP_REDACT`); a mismatch is answered `200`, logged at `warn`, and changes nothing. The checks live in `app/lib/webhook-topics.ts`.
+
 | Topic | Purpose | Handler action |
 | --- | --- | --- |
-| `APP_UNINSTALLED` | Shop removed the app | Delete the shop's `Session` rows; cancel its `queued`/`running` jobs. |
-| `APP_SCOPES_UPDATE` | Granted scopes changed | Update stored session scope. |
+| `APP_UNINSTALLED` | Shop removed the app | Delete the shop's `Session` rows; cancel its active jobs (`queued`, `running`, `staging`, `staged`, `draft`). |
+| `APP_SCOPES_UPDATE` | Granted scopes changed | Update stored session scope from the payload's `current` list; a payload without a string list is logged and ignored. |
 | `BULK_OPERATIONS_FINISH` | Bulk operation (export) completed or failed | Look up the job by `admin_graphql_api_id`; on `completed`, fetch the node's `url`, download JSONL, write CSV, mark job `completed`; on failure, mark `failed` with `errorCode`. Idempotent: a job no longer `running` is left untouched. |
 | `CUSTOMERS_DATA_REQUEST` | GDPR data request | Log and acknowledge; no customer data stored. |
 | `CUSTOMERS_REDACT` | GDPR delete customer | Log and acknowledge; no customer data stored. |
-| `SHOP_REDACT` | GDPR delete shop (48h after uninstall) | Delete the shop's `SavedFilter`, `Job`, `JobItem` rows and export files. |
+| `SHOP_REDACT` | GDPR delete shop (48h after uninstall) | Delete export files, then the shop's `JobItem`, `Job`, `SavedFilter`, `SavedEditSet` and `Session` rows in one transaction. |
 
 ### Example payload - `bulk_operations/finish`
 
