@@ -336,6 +336,44 @@ describe("runStaging (csv_import)", () => {
     ]);
   });
 
+  it("marks a product invalid when a row's variant is not on it, instead of staging $0.00", async () => {
+    const job = await db.job.create({
+      data: { shop: "test.myshopify.com", type: "csv_import", status: "staging" },
+    });
+    await db.jobItem.create({
+      data: {
+        jobId: job.id,
+        productGid: "gid://p/40",
+        productTitle: "Shirt",
+        status: "pending",
+        afterJson: JSON.stringify({
+          variants: [
+            { id: "gid://v/40", price: "12.00" },
+            { id: "gid://v/999", price: "12.00" },
+          ],
+          status: "DRAFT",
+        }),
+      },
+    });
+    const admin = nodesAdmin([
+      {
+        id: "gid://p/40",
+        title: "Shirt",
+        status: "ACTIVE",
+        tags: [],
+        variants: [{ id: "gid://v/40", price: "10.00" }],
+      },
+    ]);
+
+    await runStaging(job, admin, createThrottler());
+
+    const item = await db.jobItem.findFirst({ where: { jobId: job.id } });
+    expect(item?.status).toBe("invalid");
+    expect(item?.message).toBe("Variant gid://v/999 is not on this product.");
+    expect(item?.beforeJson).toBeNull();
+    expect((await db.job.findUnique({ where: { id: job.id } }))?.status).toBe("staged");
+  });
+
   it("marks a row whose id is not a product as invalid instead of failing the job", async () => {
     const job = await db.job.create({
       data: { shop: "test.myshopify.com", type: "csv_import", status: "staging" },

@@ -224,6 +224,19 @@ async function runImportStaging(job: Job, admin: WorkerAdmin, throttle: Throttle
       });
       continue;
     }
+    // A variant id that is not on the product (deleted, or a typo for another
+    // product's variant) has no before-price. Staging it would preview the
+    // change from $0.00, and at apply the stale check would then skip the whole
+    // product as "changed since preview".
+    const liveVariantIds = new Set(product.variants.map((variant) => variant.id));
+    const missing = after.variants?.find((variant) => !liveVariantIds.has(variant.id));
+    if (missing) {
+      await db.jobItem.update({
+        where: { id: item.id },
+        data: { status: "invalid", message: `Variant ${missing.id} is not on this product.` },
+      });
+      continue;
+    }
     const before = buildImportBefore(product, after);
     const status = importUnchanged(before, after) ? "skipped_unchanged" : "pending";
     await db.jobItem.update({

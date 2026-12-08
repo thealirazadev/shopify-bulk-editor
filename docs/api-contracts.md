@@ -292,7 +292,9 @@ per `nodes(ids:)` call) with their first 25 variants, about 725 points. A produc
 variants (Shopify allows up to 2,048) has the rest read 250 at a time with `ProductVariantsPage`,
 both at staging and in the apply-time stale check, so before-values, after-values and the stale
 comparison always cover every variant. Product ids in a CSV that resolve to another object type
-are reported as "Product not found in store." rather than failing the staging job.
+are reported as "Product not found in store." rather than failing the staging job, and a
+product whose rows name a variant that is not on it (deleted, or another product's variant) is
+marked `invalid` with that variant's id in the message instead of being previewed from no price.
 
 ### Export: `StartExport` and `BulkOpStatus` (polling fallback)
 
