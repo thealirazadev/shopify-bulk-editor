@@ -105,7 +105,7 @@ shopify-bulk-editor/
 
 Same core stack as `shopify-remix-starter`; exact versions are pinned at install time and the lockfile is committed.
 
-- **React Router 7 (framework mode, Vite 6) + TypeScript 5** - Loader/action model fits Shopify's per-request auth; the official Shopify package and app template target it. Flat file routes are kept through `app/routes.ts`.
+- **React Router 7 (framework mode, Vite 6) + TypeScript 5** - Loader/action model fits Shopify's per-request auth; the official Shopify package and app template target it. Routes are listed explicitly in `app/routes.ts`, keeping the ids and URLs the flat file-route convention produced (`app/routes.test.ts` checks the list and fails when a module in `app/routes/` is not routed); this drops `@react-router/fs-routes` and the vulnerable `minimatch` it pulled in.
 - **@shopify/shopify-app-react-router 4** - OAuth, token exchange, session token validation, webhook HMAC verification. Webhook subscriptions are declared once, in `shopify.app.toml`, and not registered again per shop after OAuth. No hand-rolled auth.
 - **@shopify/polaris 13 + @shopify/app-bridge-react 4** - Native Admin look, embedded framing, navigation, toasts. No other UI framework.
 - **Prisma 6 + SQLite** - First-class session adapter; the job tables need nothing beyond a relational store. The provider is fixed to `sqlite` in `prisma/schema.prisma`, so running on Postgres means changing that provider and regenerating the migrations; `DATABASE_URL` alone cannot switch engines.

@@ -14,6 +14,7 @@ The load-bearing modules, all pure or mockable at the boundary:
 - `lib/undo.ts` - inverse-item computation: price/status/metafield restore, tag delta inversion, applied-items-only.
 - `worker/throttle.server.ts` - pacing math from cost extensions: wait computation, estimate updates, no-wait when budget suffices.
 - `lib/errors.ts` and webhook topic dispatch mapping.
+- `routes.ts` - the explicit route list keeps every id, URL and nesting the file-route convention had, points at modules that exist, and routes every module in `app/routes/`.
 
 ### Integration tests (Vitest, real SQLite, mocked admin client)
 
