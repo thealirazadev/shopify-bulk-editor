@@ -108,18 +108,39 @@ function metafieldReadVars(before: Snapshot): { ns: string; key: string; wantMet
 
 // True when the product's live value no longer matches the staged before-value
 // for a price/status/metafield edit. Tags are set operations and never stale.
-function isStale(before: Snapshot, node: LiveProduct, liveVariants: Variant[]): boolean {
+//
+// A resumed item (one interrupted after its first write) also accepts the
+// after-value: the worker may have died between a mutation landing and the
+// item being marked, and that write is this job's own. Its mutations are then
+// run again, which is safe because each one sets an absolute value.
+function isStale(
+  before: Snapshot,
+  after: Snapshot,
+  node: LiveProduct,
+  liveVariants: Variant[],
+  resumed: boolean,
+): boolean {
   if (before.variants) {
     const liveById = new Map(liveVariants.map((variant) => [variant.id, variant.price]));
+    const targetById = new Map(
+      (after.variants ?? []).map((variant) => [variant.id, variant.price]),
+    );
     for (const variant of before.variants) {
       const live = liveById.get(variant.id);
-      if (live === undefined || Number(live) !== Number(variant.price)) return true;
+      if (live === undefined) return true;
+      const target = targetById.get(variant.id);
+      const landed = resumed && target !== undefined && Number(live) === Number(target);
+      if (Number(live) !== Number(variant.price) && !landed) return true;
     }
   }
-  if (before.status !== undefined && node.status !== before.status) return true;
+  if (before.status !== undefined && node.status !== before.status) {
+    if (!(resumed && node.status === after.status)) return true;
+  }
   if (before.metafield) {
     const liveValue = node.metafield?.value ?? null;
-    if (liveValue !== before.metafield.value) return true;
+    if (liveValue !== before.metafield.value) {
+      if (!(resumed && after.metafield && liveValue === after.metafield.value)) return true;
+    }
   }
   return false;
 }
@@ -162,8 +183,12 @@ async function applyItem(
   if (!liveVariants) {
     return markItem(item.id, "failed", "Product no longer exists.");
   }
-  if (isStale(before, read.node, liveVariants)) {
+  if (isStale(before, after, read.node, liveVariants, item.attemptedAt !== null)) {
     return markItem(item.id, "skipped_stale", "Value changed since preview.");
+  }
+
+  if (item.attemptedAt === null) {
+    await db.jobItem.update({ where: { id: item.id }, data: { attemptedAt: new Date() } });
   }
 
   const applied: string[] = [];

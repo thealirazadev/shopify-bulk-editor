@@ -202,6 +202,134 @@ describe("runApply", () => {
   });
 });
 
+const CRASH_SHOP = "test.myshopify.com";
+
+describe("runApply (crash recovery)", () => {
+  async function seedPriceAndStatusItem(
+    jobId: string,
+    productGid: string,
+    attemptedAt: Date | null,
+  ) {
+    return db.jobItem.create({
+      data: {
+        jobId,
+        productGid,
+        productTitle: `Product ${productGid}`,
+        status: "pending",
+        attemptedAt,
+        beforeJson: JSON.stringify({
+          variants: [{ id: `${productGid}/v`, price: "10.00" }],
+          status: "ACTIVE",
+        }),
+        afterJson: JSON.stringify({
+          variants: [{ id: `${productGid}/v`, price: "11.00" }],
+          status: "DRAFT",
+        }),
+      },
+    });
+  }
+
+  function recordingAdmin(live: Record<string, LiveProduct>) {
+    const mutations: string[] = [];
+    const base = makeAdmin(live);
+    const admin: WorkerAdmin = {
+      graphql: async (query, options) => {
+        const name = /(?:mutation|query) (\w+)/.exec(query)?.[1] ?? "";
+        if (query.includes("mutation")) mutations.push(name);
+        return base.graphql(query, options);
+      },
+    };
+    return { admin, mutations };
+  }
+
+  it("marks an item attempted before its first write", async () => {
+    const job = await db.job.create({
+      data: { shop: CRASH_SHOP, type: "edit", status: "queued", totalItems: 1 },
+    });
+    const item = await seedPriceItem(job.id, "gid://p/700", "gid://v/700", "11.00");
+    const base = makeAdmin({
+      "gid://p/700": { status: "ACTIVE", variants: [{ id: "gid://v/700", price: "10.00" }] },
+    });
+    let attemptedAtWrite: Date | null | undefined;
+    const admin: WorkerAdmin = {
+      graphql: async (query, options) => {
+        if (query.includes("UpdateVariantPrices")) {
+          attemptedAtWrite = (await db.jobItem.findUnique({ where: { id: item.id } }))?.attemptedAt;
+        }
+        return base.graphql(query, options);
+      },
+    };
+
+    await runApply(job, admin, createThrottler());
+
+    expect(attemptedAtWrite).toBeInstanceOf(Date);
+    expect((await db.jobItem.findUnique({ where: { id: item.id } }))?.status).toBe("applied");
+  });
+
+  it("finishes an item whose first writes landed before the worker died", async () => {
+    const job = await db.job.create({
+      data: { shop: CRASH_SHOP, type: "edit", status: "running", totalItems: 1 },
+    });
+    // The price write landed, the status write never ran, and the item was
+    // never marked: live price is already the target, status still the old one.
+    const item = await seedPriceAndStatusItem(job.id, "gid://p/701", new Date());
+    const { admin, mutations } = recordingAdmin({
+      "gid://p/701": { status: "ACTIVE", variants: [{ id: "gid://p/701/v", price: "11.00" }] },
+    });
+
+    await runApply(job, admin, createThrottler());
+
+    const finished = await db.jobItem.findUnique({ where: { id: item.id } });
+    expect(finished?.status).toBe("applied");
+    expect(mutations).toContain("UpdateStatus");
+    expect((await db.job.findUnique({ where: { id: job.id } }))?.status).toBe("completed");
+  });
+
+  it("finishes a resumed item whose writes all landed, so undo can still revert it", async () => {
+    const job = await db.job.create({
+      data: { shop: CRASH_SHOP, type: "edit", status: "running", totalItems: 1 },
+    });
+    const item = await seedPriceAndStatusItem(job.id, "gid://p/702", new Date());
+    const { admin } = recordingAdmin({
+      "gid://p/702": { status: "DRAFT", variants: [{ id: "gid://p/702/v", price: "11.00" }] },
+    });
+
+    await runApply(job, admin, createThrottler());
+
+    expect((await db.jobItem.findUnique({ where: { id: item.id } }))?.status).toBe("applied");
+  });
+
+  it("still skips a first attempt whose live value already equals the target", async () => {
+    const job = await db.job.create({
+      data: { shop: CRASH_SHOP, type: "edit", status: "queued", totalItems: 1 },
+    });
+    const item = await seedPriceAndStatusItem(job.id, "gid://p/703", null);
+    const { admin, mutations } = recordingAdmin({
+      "gid://p/703": { status: "ACTIVE", variants: [{ id: "gid://p/703/v", price: "11.00" }] },
+    });
+
+    await runApply(job, admin, createThrottler());
+
+    expect((await db.jobItem.findUnique({ where: { id: item.id } }))?.status).toBe("skipped_stale");
+    expect(mutations).toEqual([]);
+  });
+
+  it("skips a resumed item whose live value matches neither side", async () => {
+    const job = await db.job.create({
+      data: { shop: CRASH_SHOP, type: "edit", status: "running", totalItems: 1 },
+    });
+    const item = await seedPriceAndStatusItem(job.id, "gid://p/704", new Date());
+    const { admin, mutations } = recordingAdmin({
+      "gid://p/704": { status: "ACTIVE", variants: [{ id: "gid://p/704/v", price: "12.00" }] },
+    });
+
+    await runApply(job, admin, createThrottler());
+
+    expect((await db.jobItem.findUnique({ where: { id: item.id } }))?.status).toBe("skipped_stale");
+    expect(mutations).toEqual([]);
+  });
+});
+
 describe("runApply (undo)", () => {
   it("restores prior values and marks the original job undone", async () => {
     const original = await db.job.create({

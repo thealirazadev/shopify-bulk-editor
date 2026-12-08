@@ -70,7 +70,11 @@ no queue library or Redis. Job volume is small, the database already holds items
 a queue would duplicate that state. The worker claims a job with an optimistic update on
 `heartbeatAt`, heartbeats while it runs, and re-claims any edit, import, or undo job whose
 heartbeat is older than two minutes. Only `pending` items are processed, so a resumed job never
-re-applies an applied item. A global flag keeps Vite HMR from starting a second loop in
+re-applies an applied item. An item is stamped `attemptedAt` just before its first write. If the
+worker dies after a write lands but before the item is marked, the resumed item's stale check
+also accepts the after-value for a stamped item and runs its absolute writes again, so the item
+ends `applied` (and stays undoable) instead of `skipped_stale`. An unstamped item whose live
+value already equals the target is still skipped, since that change came from someone else. A global flag keeps Vite HMR from starting a second loop in
 development. Because claiming has no cross-instance lock, production must run exactly one app
 instance.
 

@@ -20,7 +20,7 @@ The load-bearing modules, all pure or mockable at the boundary:
 - Worker lifecycle: claim `queued` job, process items, counts add up, terminal status correct for full success / partial failure / infra failure.
 - Claiming: a job that was staged and then applied (or re-staged) is claimed straight away, a recently heartbeated job is left alone, stale `staging`/`queued`/`running` work is recovered, running exports are never re-claimed, and two concurrent claimers cannot both win.
 - Guarded status transitions: double-apply and apply-from-wrong-state rejected.
-- Resume: job with `applied` and `pending` items resumes without touching `applied` ones.
+- Resume: job with `applied` and `pending` items resumes without touching `applied` ones; an item interrupted after a write landed (stamped `attemptedAt`) finishes as `applied`, while an unstamped item already at its target is still `skipped_stale`.
 - Stale-skip: mocked live read differing from `beforeJson` yields `skipped_stale`.
 - Undo eligibility: latest-job-only, already-undone rejection.
 

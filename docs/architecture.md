@@ -200,6 +200,7 @@ model JobItem {
   status       String  // pending | applied | failed | skipped_stale |
                        // skipped_unchanged | invalid
   message      String? // failure/skip reason or validation error
+  attemptedAt  DateTime? // set just before the item's first write
 
   @@index([jobId, status])
 }
