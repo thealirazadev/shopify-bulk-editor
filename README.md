@@ -102,8 +102,9 @@ queue library.
   `status` column is negligible load.
 - The database is already the source of truth for items and results; a queue would duplicate
   that state and add a deployment dependency for no gain at this scale.
-- Recovery is data-driven: the worker heartbeats its running job, and a job whose heartbeat is
-  older than 2 minutes is re-claimed and resumed. Already-`applied` items are never
+- Recovery is data-driven: the worker heartbeats its running or staging job (staging refreshes it
+  between page reads, so a long staging run is not taken for a dead one), and a job whose
+  heartbeat is older than 2 minutes is re-claimed and resumed. Already-`applied` items are never
   re-processed, and because after-values are absolute, an accidental re-apply writes the same
   value.
 

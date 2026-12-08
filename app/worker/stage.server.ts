@@ -82,14 +82,54 @@ interface StageQueryData extends ShopCurrency {
   };
 }
 
+// The claim on a staging job is its heartbeat. Staging refreshes it while it
+// reads, so a long staging run is not mistaken for a dead worker and re-claimed
+// by another instance (HEARTBEAT_STALE_MS). Each refresh is guarded on the value
+// this worker last wrote: when it no longer matches, another worker has taken
+// the job over (or it left `staging`), and this run stops without writing.
+const BEAT_EVERY_MS = 15 * 1000;
+
+class StagingLeaseLost extends Error {}
+
+interface Lease {
+  jobId: string;
+  beatAt: Date | null;
+  lastWrite: number;
+}
+
+function leaseFor(job: Job): Lease {
+  return { jobId: job.id, beatAt: job.heartbeatAt, lastWrite: 0 };
+}
+
+// Refresh the heartbeat; `force` writes even inside the interval (page reads
+// and the steps that write staged data always check the claim).
+async function beat(lease: Lease, force = true): Promise<void> {
+  if (!force && Date.now() - lease.lastWrite < BEAT_EVERY_MS) return;
+  const now = new Date();
+  const updated = await db.job.updateMany({
+    where: { id: lease.jobId, status: "staging", heartbeatAt: lease.beatAt },
+    data: { heartbeatAt: now },
+  });
+  if (updated.count === 0) throw new StagingLeaseLost();
+  // One staging run awaits each beat in turn, so no other write to the lease
+  // can land between the read above and these assignments.
+  // eslint-disable-next-line require-atomic-updates
+  lease.beatAt = now;
+  // eslint-disable-next-line require-atomic-updates
+  lease.lastWrite = now.getTime();
+}
+
 // Build the staged state of a product, reading any variants past the first
 // page. Null when the product vanished while those pages were read.
 async function toStaged(
   node: RawProduct,
   admin: WorkerAdmin,
   throttle: Throttler,
+  lease: Lease,
 ): Promise<StagedProduct | null> {
   const variants = await collectVariants(admin, throttle, node.id, node.variants);
+  // A product with many variants takes several more reads.
+  await beat(lease, false);
   if (!variants) return null;
   return {
     id: node.id,
@@ -136,6 +176,7 @@ async function fetchTargets(
   editSet: EditSet,
   admin: WorkerAdmin,
   throttle: Throttler,
+  lease: Lease,
 ): Promise<Targets> {
   const mf = metafieldVars(editSet);
   const results: StagedProduct[] = [];
@@ -143,6 +184,7 @@ async function fetchTargets(
 
   if (selection.mode === "explicit") {
     for (const ids of chunk(selection.productIds, ID_CHUNK)) {
+      await beat(lease);
       const data = await runGraphql<StageNodesData>(admin, throttle, "stage_nodes", STAGE_BY_IDS, {
         ids,
         ...mf,
@@ -150,7 +192,7 @@ async function fetchTargets(
       currencyCode ??= data.shop?.currencyCode ?? null;
       for (const node of data.nodes) {
         if (!isProductNode(node)) continue;
-        const staged = await toStaged(node, admin, throttle);
+        const staged = await toStaged(node, admin, throttle, lease);
         if (staged) results.push(staged);
       }
     }
@@ -160,6 +202,7 @@ async function fetchTargets(
   let after: string | null = null;
   const query = compileFilter(selection.filter);
   do {
+    await beat(lease);
     const data: StageQueryData = await runGraphql<StageQueryData>(
       admin,
       throttle,
@@ -169,7 +212,7 @@ async function fetchTargets(
     );
     currencyCode ??= data.shop?.currencyCode ?? null;
     for (const edge of data.products.edges) {
-      const staged = await toStaged(edge.node, admin, throttle);
+      const staged = await toStaged(edge.node, admin, throttle, lease);
       if (staged) results.push(staged);
     }
     after = data.products.pageInfo.hasNextPage ? data.products.pageInfo.endCursor : null;
@@ -218,13 +261,19 @@ function importUnchanged(before: Snapshot, after: Snapshot): boolean {
 
 // Stage a CSV import: its JobItems already carry the absolute after-values from
 // the file; fetch live values for the before-snapshot and mark unchanged rows.
-async function runImportStaging(job: Job, admin: WorkerAdmin, throttle: Throttler): Promise<void> {
+async function runImportStaging(
+  job: Job,
+  admin: WorkerAdmin,
+  throttle: Throttler,
+  lease: Lease,
+): Promise<void> {
   const items = await db.jobItem.findMany({ where: { jobId: job.id, status: "pending" } });
   const gids = [...new Set(items.map((item) => item.productGid))];
   const live = new Map<string, StagedProduct>();
   let currencyCode: string | null = null;
 
   for (const ids of chunk(gids, ID_CHUNK)) {
+    await beat(lease);
     const data = await runGraphql<StageNodesData>(admin, throttle, "stage_nodes", STAGE_BY_IDS, {
       ids,
       ns: "app",
@@ -234,14 +283,17 @@ async function runImportStaging(job: Job, admin: WorkerAdmin, throttle: Throttle
     currencyCode ??= data.shop?.currencyCode ?? null;
     for (const node of data.nodes) {
       if (!isProductNode(node)) continue;
-      const staged = await toStaged(node, admin, throttle);
+      const staged = await toStaged(node, admin, throttle, lease);
       if (staged) live.set(staged.id, staged);
     }
   }
 
   const decimals = currencyDecimals(currencyCode);
+  // Check the claim once more before the first write to the items.
+  await beat(lease);
 
   for (const item of items) {
+    await beat(lease, false);
     const after = JSON.parse(item.afterJson ?? "{}") as Snapshot;
     const product = live.get(item.productGid);
     if (!product) {
@@ -288,7 +340,7 @@ async function runImportStaging(job: Job, admin: WorkerAdmin, throttle: Throttle
 
   const total = await db.jobItem.count({ where: { jobId: job.id } });
   await db.job.updateMany({
-    where: { id: job.id, status: "staging" },
+    where: { id: job.id, status: "staging", heartbeatAt: lease.beatAt },
     data: { status: "staged", totalItems: total, heartbeatAt: new Date() },
   });
   logger.info("staged import job", { shop: job.shop, jobId: job.id, totalItems: total });
@@ -296,27 +348,47 @@ async function runImportStaging(job: Job, admin: WorkerAdmin, throttle: Throttle
 
 // Stage a job by snapshotting before-values and resolving absolute after-values.
 export async function runStaging(job: Job, admin: WorkerAdmin, throttle: Throttler): Promise<void> {
-  if (job.type === "csv_import") {
-    await runImportStaging(job, admin, throttle);
-    return;
+  const lease = leaseFor(job);
+  try {
+    if (job.type === "csv_import") {
+      await runImportStaging(job, admin, throttle, lease);
+    } else {
+      await runEditStaging(job, admin, throttle, lease);
+    }
+  } catch (error) {
+    if (!(error instanceof StagingLeaseLost)) throw error;
+    logger.info("staging stopped: job claimed by another worker or no longer staging", {
+      shop: job.shop,
+      jobId: job.id,
+    });
   }
+}
+
+async function runEditStaging(
+  job: Job,
+  admin: WorkerAdmin,
+  throttle: Throttler,
+  lease: Lease,
+): Promise<void> {
   if (job.type !== "edit") {
     throw new Error(`Staging not implemented for job type ${job.type}`);
   }
 
   const parsed = validateEditSet(JSON.parse(job.editSetJson ?? "null"));
   if (!parsed.valid) {
-    await failJob(job.id, "INVALID_INPUT", "The edit set is no longer valid.");
+    await failJob(lease, "INVALID_INPUT", "The edit set is no longer valid.");
     return;
   }
 
   const selection = JSON.parse(job.selectionJson ?? "null") as Selection | null;
   if (!selection) {
-    await failJob(job.id, "INVALID_INPUT", "The selection is missing.");
+    await failJob(lease, "INVALID_INPUT", "The selection is missing.");
     return;
   }
 
-  // Idempotent restart: clear any partially staged items first.
+  // Idempotent restart: clear any partially staged items first, once this
+  // worker has confirmed it still holds the job.
+  await beat(lease);
   await db.jobItem.deleteMany({ where: { jobId: job.id } });
 
   const { products: targets, currencyCode } = await fetchTargets(
@@ -324,10 +396,11 @@ export async function runStaging(job: Job, admin: WorkerAdmin, throttle: Throttl
     parsed.editSet,
     admin,
     throttle,
+    lease,
   );
   if (targets.length > JOB_ITEM_CAP) {
     await failJob(
-      job.id,
+      lease,
       "LIMIT_EXCEEDED",
       `Selection resolves to more than ${JOB_ITEM_CAP} products.`,
     );
@@ -348,21 +421,24 @@ export async function runStaging(job: Job, admin: WorkerAdmin, throttle: Throttl
     };
   });
 
+  // Another worker may have taken the job over during the last reads; it
+  // clears and rewrites the items itself, so this run must not add to them.
+  await beat(lease);
   if (items.length > 0) {
     await db.jobItem.createMany({ data: items });
   }
 
   await db.job.updateMany({
-    where: { id: job.id, status: "staging" },
+    where: { id: job.id, status: "staging", heartbeatAt: lease.beatAt },
     data: { status: "staged", totalItems: items.length, heartbeatAt: new Date() },
   });
 
   logger.info("staged edit job", { shop: job.shop, jobId: job.id, totalItems: items.length });
 }
 
-async function failJob(jobId: string, code: string, message: string): Promise<void> {
+async function failJob(lease: Lease, code: string, message: string): Promise<void> {
   await db.job.updateMany({
-    where: { id: jobId, status: "staging" },
+    where: { id: lease.jobId, status: "staging", heartbeatAt: lease.beatAt },
     data: { status: "failed", errorCode: code, errorMessage: message, finishedAt: new Date() },
   });
 }

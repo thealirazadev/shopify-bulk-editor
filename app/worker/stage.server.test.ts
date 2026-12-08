@@ -260,6 +260,127 @@ describe("runStaging (edit)", () => {
   });
 });
 
+// Run `hook` before the admin answers each staging page read (by call number).
+function withHook(admin: WorkerAdmin, hook: (call: number) => Promise<void>): WorkerAdmin {
+  let call = 0;
+  return {
+    graphql: async (query, options) => {
+      if (query.includes("StageByIds") || query.includes("StageByQuery")) {
+        call += 1;
+        await hook(call);
+      }
+      return admin.graphql(query, options);
+    },
+  };
+}
+
+function pageOfProducts(prefix: string, count: number): LiveProduct[] {
+  return Array.from({ length: count }, (_, index) => ({
+    id: `gid://p/${prefix}${String(index).padStart(2, "0")}`,
+    title: `${prefix}${index}`,
+    status: "ACTIVE",
+    tags: [],
+    variants: manyVariants(index, 1),
+  }));
+}
+
+describe("runStaging heartbeat", () => {
+  it("keeps the job heartbeat fresh while it reads pages", async () => {
+    const claimedAt = new Date(Date.now() - 90 * 1000);
+    const job = await db.job.create({
+      data: {
+        shop: "test.myshopify.com",
+        type: "edit",
+        status: "staging",
+        heartbeatAt: claimedAt,
+        editSetJson: JSON.stringify({
+          operations: [{ field: "status", op: "set", value: "DRAFT" }],
+        }),
+        selectionJson: JSON.stringify({ mode: "filter", filter: {} }),
+      },
+    });
+    const seen: (Date | null)[] = [];
+    const admin = withHook(nodesAdmin(pageOfProducts("hb", 30)), async () => {
+      const current = await db.job.findUnique({ where: { id: job.id } });
+      seen.push(current?.heartbeatAt ?? null);
+    });
+
+    await runStaging(job, admin, createThrottler());
+
+    expect(seen).toHaveLength(2);
+    // Already refreshed before the first read, and again before the second.
+    expect(seen[0]!.getTime()).toBeGreaterThan(claimedAt.getTime());
+    expect(seen[1]!.getTime()).toBeGreaterThanOrEqual(seen[0]!.getTime());
+    expect((await db.job.findUnique({ where: { id: job.id } }))?.status).toBe("staged");
+    expect(await db.jobItem.count({ where: { jobId: job.id } })).toBe(30);
+  });
+
+  it("stops without writing items when another worker took the edit job over", async () => {
+    const job = await db.job.create({
+      data: {
+        shop: "test.myshopify.com",
+        type: "edit",
+        status: "staging",
+        heartbeatAt: new Date(Date.now() - 3 * 60 * 1000),
+        editSetJson: JSON.stringify({
+          operations: [{ field: "status", op: "set", value: "DRAFT" }],
+        }),
+        selectionJson: JSON.stringify({ mode: "filter", filter: {} }),
+      },
+    });
+    const otherClaim = new Date(Date.now() + 5000);
+    const admin = withHook(nodesAdmin(pageOfProducts("to", 30)), async (call) => {
+      if (call === 1) {
+        await db.job.update({ where: { id: job.id }, data: { heartbeatAt: otherClaim } });
+      }
+    });
+
+    await runStaging(job, admin, createThrottler());
+
+    const after = await db.job.findUnique({ where: { id: job.id } });
+    expect(after?.status).toBe("staging");
+    expect(after?.heartbeatAt?.getTime()).toBe(otherClaim.getTime());
+    expect(await db.jobItem.count({ where: { jobId: job.id } })).toBe(0);
+  });
+
+  it("stops without touching items when another worker took the import job over", async () => {
+    const job = await db.job.create({
+      data: {
+        shop: "test.myshopify.com",
+        type: "csv_import",
+        status: "staging",
+        heartbeatAt: new Date(Date.now() - 3 * 60 * 1000),
+      },
+    });
+    await db.jobItem.create({
+      data: {
+        jobId: job.id,
+        productGid: "gid://p/imp",
+        productTitle: "Import",
+        status: "pending",
+        afterJson: JSON.stringify({ status: "DRAFT" }),
+      },
+    });
+    const otherClaim = new Date(Date.now() + 5000);
+    const admin = withHook(
+      nodesAdmin([
+        { id: "gid://p/imp", title: "Import", status: "ACTIVE", tags: [], variants: [] },
+      ]),
+      async () => {
+        await db.job.update({ where: { id: job.id }, data: { heartbeatAt: otherClaim } });
+      },
+    );
+
+    await runStaging(job, admin, createThrottler());
+
+    const after = await db.job.findUnique({ where: { id: job.id } });
+    expect(after?.status).toBe("staging");
+    const item = await db.jobItem.findFirst({ where: { jobId: job.id } });
+    expect(item?.beforeJson).toBeNull();
+    expect(item?.status).toBe("pending");
+  });
+});
+
 describe("runStaging in the shop currency", () => {
   it("rounds edit prices to whole units for a zero-decimal currency", async () => {
     const job = await db.job.create({
