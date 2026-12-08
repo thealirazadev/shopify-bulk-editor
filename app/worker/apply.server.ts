@@ -167,20 +167,33 @@ async function applyItem(
   const before = JSON.parse(item.beforeJson) as Snapshot;
   const after = JSON.parse(item.afterJson) as Snapshot;
 
-  const read = await runGraphql<ApplyReadNode>(admin, throttle, "apply_read", APPLY_READ, {
-    id: item.productGid,
-    ...metafieldReadVars(before),
-  });
-
-  if (!read.node) {
-    return markItem(item.id, "failed", "Product no longer exists.");
+  // A read that still fails after runGraphql's retries fails this item only.
+  // Letting it escape would end the whole job as `failed`, leaving every later
+  // item pending and the items already applied out of undo's reach.
+  let read: ApplyReadNode;
+  let liveVariants: Variant[] | null;
+  try {
+    read = await runGraphql<ApplyReadNode>(admin, throttle, "apply_read", APPLY_READ, {
+      id: item.productGid,
+      ...metafieldReadVars(before),
+    });
+    // Only a price edit needs the full variant list; it is paged past the
+    // first 250 so a variant beyond that page is not mistaken for a deleted one.
+    liveVariants =
+      read.node && before.variants
+        ? await collectVariants(admin, throttle, item.productGid, read.node.variants)
+        : [];
+  } catch (error) {
+    logger.error("item read failed", {
+      shop: job.shop,
+      jobId: job.id,
+      itemId: item.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return markItem(item.id, "failed", "The product could not be read.");
   }
-  // Only a price edit needs the full variant list; it is paged past the first
-  // 250 so a variant beyond that page is not mistaken for a deleted one.
-  const liveVariants = before.variants
-    ? await collectVariants(admin, throttle, item.productGid, read.node.variants)
-    : [];
-  if (!liveVariants) {
+
+  if (!read.node || !liveVariants) {
     return markItem(item.id, "failed", "Product no longer exists.");
   }
   if (isStale(before, after, read.node, liveVariants, item.attemptedAt !== null)) {

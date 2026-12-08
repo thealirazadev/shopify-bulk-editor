@@ -202,6 +202,80 @@ describe("runApply", () => {
   });
 });
 
+describe("runApply (read failures)", () => {
+  it("fails only the item whose live read errors and carries on with the rest", async () => {
+    const job = await db.job.create({
+      data: { shop: "test.myshopify.com", type: "edit", status: "queued", totalItems: 2 },
+    });
+    const broken = await seedPriceItem(job.id, "gid://p/800", "gid://v/800", "11.00");
+    const fine = await seedPriceItem(job.id, "gid://p/801", "gid://v/801", "11.00");
+    const base = makeAdmin({
+      "gid://p/801": { status: "ACTIVE", variants: [{ id: "gid://v/801", price: "10.00" }] },
+    });
+    const admin: WorkerAdmin = {
+      graphql: async (query, options) => {
+        const vars = (options?.variables ?? {}) as Record<string, unknown>;
+        if (query.includes("ApplyRead") && vars.id === "gid://p/800") {
+          // A non-retryable GraphQL error: runGraphql throws at once.
+          const body: GraphQLBody = { errors: [{ message: "Something went wrong." }], ...COST };
+          return { json: async () => body };
+        }
+        return base.graphql(query, options);
+      },
+    };
+
+    await runApply(job, admin, createThrottler());
+
+    const brokenItem = await db.jobItem.findUnique({ where: { id: broken.id } });
+    expect(brokenItem?.status).toBe("failed");
+    expect(brokenItem?.message).toBe("The product could not be read.");
+    expect((await db.jobItem.findUnique({ where: { id: fine.id } }))?.status).toBe("applied");
+
+    const finished = await db.job.findUnique({ where: { id: job.id } });
+    expect(finished?.status).toBe("completed_with_errors");
+    expect(finished?.successCount).toBe(1);
+    expect(finished?.failedCount).toBe(1);
+  });
+
+  it("fails the item when a later variant page cannot be read", async () => {
+    const job = await db.job.create({
+      data: { shop: "test.myshopify.com", type: "edit", status: "queued", totalItems: 1 },
+    });
+    const item = await seedPriceItem(job.id, "gid://p/810", "gid://v/810", "11.00");
+    const admin: WorkerAdmin = {
+      graphql: async (query) => {
+        if (query.includes("ApplyRead")) {
+          const body: GraphQLBody = {
+            data: {
+              node: {
+                id: "gid://p/810",
+                status: "ACTIVE",
+                tags: [],
+                metafield: null,
+                variants: {
+                  edges: [{ node: { id: "gid://v/810", price: "10.00" } }],
+                  pageInfo: { hasNextPage: true, endCursor: "c1" },
+                },
+              },
+            },
+            ...COST,
+          };
+          return { json: async () => body };
+        }
+        const body: GraphQLBody = { errors: [{ message: "Something went wrong." }], ...COST };
+        return { json: async () => body };
+      },
+    };
+
+    await runApply(job, admin, createThrottler());
+
+    expect((await db.jobItem.findUnique({ where: { id: item.id } }))?.status).toBe("failed");
+    expect((await db.job.findUnique({ where: { id: job.id } }))?.status).toBe(
+      "completed_with_errors",
+    );
+  });
+});
+
 const CRASH_SHOP = "test.myshopify.com";
 
 describe("runApply (crash recovery)", () => {
