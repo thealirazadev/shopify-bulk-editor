@@ -67,3 +67,14 @@ export function scopeFromPayload(payload: unknown): string | null {
     .filter((scope) => scope.length > 0)
     .join(",");
 }
+
+/**
+ * The bulk operation id from a bulk_operations/finish payload, or null when the
+ * body has no string `admin_graphql_api_id`, so an empty or malformed body is
+ * acknowledged instead of throwing on every retry.
+ */
+export function bulkOperationGidFromPayload(payload: unknown): string | null {
+  const gid = isRecord(payload) ? payload.admin_graphql_api_id : undefined;
+
+  return typeof gid === "string" && gid.length > 0 ? gid : null;
+}

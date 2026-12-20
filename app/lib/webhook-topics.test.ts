@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { actionForTopic, payloadMatchesShop, scopeFromPayload } from "./webhook-topics";
+import {
+  actionForTopic,
+  bulkOperationGidFromPayload,
+  payloadMatchesShop,
+  scopeFromPayload,
+} from "./webhook-topics";
 
 describe("actionForTopic", () => {
   it("maps every registered lifecycle, bulk, and compliance topic", () => {
@@ -59,5 +64,22 @@ describe("scopeFromPayload", () => {
     expect(scopeFromPayload({ current: "read_products" })).toBeNull();
     expect(scopeFromPayload({ current: ["read_products", 7] })).toBeNull();
     expect(scopeFromPayload(null)).toBeNull();
+  });
+});
+
+describe("bulkOperationGidFromPayload", () => {
+  it("reads the bulk operation id from a finish payload", () => {
+    const gid = "gid://shopify/BulkOperation/123";
+    const payload = { admin_graphql_api_id: gid, status: "completed" };
+
+    expect(bulkOperationGidFromPayload(payload)).toBe(gid);
+  });
+
+  it("returns null for a body without a string id instead of throwing", () => {
+    expect(bulkOperationGidFromPayload(null)).toBeNull();
+    expect(bulkOperationGidFromPayload("not an object")).toBeNull();
+    expect(bulkOperationGidFromPayload({})).toBeNull();
+    expect(bulkOperationGidFromPayload({ admin_graphql_api_id: 123 })).toBeNull();
+    expect(bulkOperationGidFromPayload({ admin_graphql_api_id: "" })).toBeNull();
   });
 });
