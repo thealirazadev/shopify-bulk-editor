@@ -3,7 +3,12 @@ import type { ActionFunctionArgs } from "react-router";
 import db from "~/db.server";
 import { logger } from "~/lib/logger.server";
 import { redactShopData } from "~/lib/shop-redact.server";
-import { actionForTopic, payloadMatchesShop, scopeFromPayload } from "~/lib/webhook-topics";
+import {
+  actionForTopic,
+  bulkOperationGidFromPayload,
+  payloadMatchesShop,
+  scopeFromPayload,
+} from "~/lib/webhook-topics";
 import { authenticate } from "~/shopify.server";
 import { completeExportByGid } from "~/worker/export.server";
 
@@ -51,7 +56,7 @@ export async function action({ request }: ActionFunctionArgs) {
       }
 
       case "bulk-finish": {
-        const gid = (payload as { admin_graphql_api_id?: string }).admin_graphql_api_id;
+        const gid = bulkOperationGidFromPayload(payload);
         if (gid) {
           await completeExportByGid(shop, gid);
         }

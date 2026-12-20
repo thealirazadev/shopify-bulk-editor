@@ -55,6 +55,10 @@ No versioned release has been tagged yet; everything below is unreleased and dev
 
 ### Fixed
 
+- `npm run dev` works through the Shopify CLI tunnel: the Vite dev server now allows the
+  `SHOPIFY_APP_URL` host instead of answering every tunneled request with "Blocked request".
+- A `bulk_operations/finish` delivery with an empty or non-object body is acknowledged instead of
+  failing with a 500 on every retry.
 - Undo now reverses writes that landed on an item before a later write for the same product
   failed (for example a price change followed by a rejected status change). They were named in
   the item's message but left out of undo, and a job whose only writes were of that kind could not
