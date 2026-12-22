@@ -7,6 +7,7 @@ import type { AppLoadContext, EntryContext } from "react-router";
 import { ServerRouter } from "react-router";
 
 import { logger } from "./lib/logger.server";
+import { applyDocumentSecurityHeaders } from "./lib/security-headers";
 import { addDocumentResponseHeaders } from "./shopify.server";
 import { startWorker } from "./worker/worker.server";
 
@@ -23,6 +24,9 @@ export default async function handleRequest(
   _loadContext: AppLoadContext,
 ) {
   addDocumentResponseHeaders(request, responseHeaders);
+  // The package only sets frame-ancestors when the URL has a valid shop;
+  // this covers every other document (login form, error pages).
+  applyDocumentSecurityHeaders(responseHeaders);
   const userAgent = request.headers.get("user-agent");
   const callbackName = userAgent && isbot(userAgent) ? "onAllReady" : "onShellReady";
 

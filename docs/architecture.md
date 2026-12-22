@@ -51,7 +51,7 @@ Constraint: exactly one app instance in production (the worker is in-process and
 ```
 shopify-bulk-editor/
   app/
-    entry.server.tsx              Server entry (embedding headers, worker bootstrap)
+    entry.server.tsx              Server entry (embedding and security headers, worker bootstrap)
     root.tsx                      App Bridge + Polaris AppProvider, ErrorBoundary
     routes/
       _index/
@@ -76,6 +76,7 @@ shopify-bulk-editor/
     lib/
       logger.server.ts            Structured JSON-lines logger
       errors.ts                   Shared error shape + helpers
+      security-headers.ts         frame-ancestors fallback and nosniff for every document
       filters.ts                  Filter object <-> Shopify search query string (pure)
       edit-set.ts                 Operation validation + after-value computation (pure)
       undo.ts                     Inverse-edit computation from before/after (pure)

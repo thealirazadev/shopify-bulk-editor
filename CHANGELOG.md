@@ -57,6 +57,10 @@ No versioned release has been tagged yet; everything below is unreleased and dev
 
 ### Fixed
 
+- A document served without a valid `shop` parameter (the login form, the landing page, an
+  error page) had no `frame-ancestors` directive, because the Shopify package only sets one for a
+  shop it can name, so any site could frame it. Such documents now allow framing only by the
+  Shopify admin origins, and every document sends `X-Content-Type-Options: nosniff`.
 - A CSV import saved by Excel in its plain "CSV" format (Windows-1252) had every accented
   character replaced with U+FFFD, and applying it wrote those characters into product tags. An
   upload that is not UTF-8 text is now refused with a message saying to save it as "CSV UTF-8".
