@@ -24,3 +24,14 @@ export function newRequestId(): string {
 export function apiError(code: ErrorCode, message: string, requestId: string): ApiErrorBody {
   return { error: { code, message, requestId } };
 }
+
+// The Shopify app package answers some Admin API failures by throwing a
+// Response. On a 401 it drops the stored access token and throws the response
+// that tells App Bridge to retry with a fresh session token. A catch-all that
+// turns every throw into an error banner swallows that, so the merchant gets
+// "try again" instead of the retry. Call this first in such a catch.
+export function rethrowResponse(error: unknown): void {
+  if (error instanceof Response) {
+    throw error;
+  }
+}

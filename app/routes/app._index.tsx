@@ -28,7 +28,7 @@ import type { IndexFiltersProps } from "@shopify/polaris";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import db from "~/db.server";
-import { apiError, newRequestId } from "~/lib/errors";
+import { apiError, newRequestId, rethrowResponse } from "~/lib/errors";
 import { compileFilter, filterFromParams, isEmptyFilter, parseSavedFilter } from "~/lib/filters";
 import type { ProductFilter } from "~/lib/filters";
 import { logger } from "~/lib/logger.server";
@@ -156,6 +156,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
       error: null as null | { code: string; message: string; requestId: string },
     };
   } catch (error) {
+    rethrowResponse(error);
+
     logger.error("failed to load products", {
       shop: session.shop,
       requestId,
