@@ -224,6 +224,8 @@ product_id,variant_id,handle,product_title,variant_title,vendor,status,tags,pric
 gid://shopify/Product/1,gid://shopify/ProductVariant/11,blue-shirt,Blue Shirt,Small,Acme,ACTIVE,"sale, summer",10.00
 ```
 
+The file is UTF-8 and starts with a byte order mark, so Excel opens it as UTF-8 and saves it back as "CSV UTF-8". Imports must be UTF-8 (a leading BOM is fine); any other encoding is rejected with `INVALID_INPUT`.
+
 Formula-injection guard: any cell that would start with `=`, `+`, `-`, `@`, a tab, or a carriage return is prefixed with `'` on export. Import removes a leading `'` that is followed by one of those characters, so an exported file re-imports with its original values.
 
 ### Import rules

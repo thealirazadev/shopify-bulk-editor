@@ -89,7 +89,13 @@ export function jsonlToCsv(jsonl: string): string {
     return cells.map(escapeCsvCell);
   });
 
-  return stringify(records, { header: true, columns: CSV_COLUMNS as unknown as string[] });
+  // The BOM makes Excel open the file as UTF-8, and save it back as "CSV UTF-8",
+  // instead of reading every non-ASCII character as Windows-1252.
+  return stringify(records, {
+    bom: true,
+    header: true,
+    columns: CSV_COLUMNS as unknown as string[],
+  });
 }
 
 // The upload's text, or null when it is not UTF-8. A lenient decode would turn

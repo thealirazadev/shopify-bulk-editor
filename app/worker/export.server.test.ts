@@ -83,7 +83,7 @@ describe("completeExportJob", () => {
     expect(finished?.resultPath).toBe(`storage/exports/${job.id}.csv`);
 
     const csv = await readFile(finished!.resultPath!, "utf8");
-    const rows = parse(csv, { columns: true }) as Record<string, string>[];
+    const rows = parse(csv, { bom: true, columns: true }) as Record<string, string>[];
     expect(rows).toHaveLength(1);
     expect(rows[0].variant_id).toBe("gid://shopify/ProductVariant/11");
     await rm(finished!.resultPath!, { force: true });

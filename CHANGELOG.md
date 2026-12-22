@@ -11,6 +11,8 @@ No versioned release has been tagged yet; everything below is unreleased and dev
 
 ### Changed
 
+- Export CSVs start with a UTF-8 byte order mark, so Excel shows accented titles, vendors and
+  tags correctly and saves the file back as "CSV UTF-8", which the import accepts.
 - Moved from Remix 2 to React Router 7 with `@shopify/shopify-app-react-router`. URLs are
   unchanged; Node 22 is now the minimum. CSV uploads go through a capped body reader, since React
   Router 7 has no multipart upload handlers, and an unreadable upload no longer reports as too large.

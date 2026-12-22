@@ -76,7 +76,7 @@ describe("jsonlToCsv", () => {
   ].join("\n");
 
   it("emits one row per variant joined to its product", () => {
-    const rows = parse(jsonlToCsv(jsonl), { columns: true }) as Record<string, string>[];
+    const rows = parse(jsonlToCsv(jsonl), { bom: true, columns: true }) as Record<string, string>[];
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({
       product_id: "gid://shopify/Product/1",
@@ -92,6 +92,10 @@ describe("jsonlToCsv", () => {
     expect(rows[1].variant_id).toBe("gid://shopify/ProductVariant/12");
   });
 
+  it("starts with a UTF-8 BOM so spreadsheets read it as UTF-8", () => {
+    expect(jsonlToCsv(jsonl).startsWith("\uFEFFproduct_id,")).toBe(true);
+  });
+
   it("escapes a product title that starts with an equals sign", () => {
     const injected = [
       JSON.stringify({ id: "gid://shopify/Product/2", title: "=cmd()", tags: [] }),
@@ -101,7 +105,7 @@ describe("jsonlToCsv", () => {
         __parentId: "gid://shopify/Product/2",
       }),
     ].join("\n");
-    const rows = parse(jsonlToCsv(injected), { columns: true }) as Record<string, string>[];
+    const rows = parse(jsonlToCsv(injected), { bom: true, columns: true }) as Record<string, string>[];
     expect(rows[0].product_title).toBe("'=cmd()");
   });
 });
