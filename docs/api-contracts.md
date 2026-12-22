@@ -195,7 +195,7 @@ The shop and topic headers are not covered by the HMAC, which signs the body onl
 | --- | --- | --- |
 | `APP_UNINSTALLED` | Shop removed the app | Delete the shop's `Session` rows; cancel its active jobs (`queued`, `running`, `staging`, `staged`, `draft`). |
 | `APP_SCOPES_UPDATE` | Granted scopes changed | Update stored session scope from the payload's `current` list; a payload without a string list is logged and ignored. |
-| `BULK_OPERATIONS_FINISH` | Bulk operation (export) completed or failed | Look up the job by `admin_graphql_api_id`; on `completed`, fetch the node's `url`, download JSONL, write CSV, mark job `completed`; on failure, mark `failed` with `errorCode`. Idempotent: a job no longer `running` is left untouched. |
+| `BULK_OPERATIONS_FINISH` | Bulk operation (export) completed or failed | Look up the job by `admin_graphql_api_id`; on `completed`, fetch the node's `url`, download JSONL, write CSV, mark job `completed`; on failure, mark `failed` with `errorCode`. Idempotent: a job no longer `running` is left untouched. Answers 200 at once and completes in the background, since a large download outlasts Shopify's 5-second delivery timeout; the export poller covers a process that dies first. |
 | `CUSTOMERS_DATA_REQUEST` | GDPR data request | Log and acknowledge; no customer data stored. |
 | `CUSTOMERS_REDACT` | GDPR delete customer | Log and acknowledge; no customer data stored. |
 | `SHOP_REDACT` | GDPR delete shop (48h after uninstall) | Delete export files, then the shop's `JobItem`, `Job`, `SavedFilter`, `SavedEditSet` and `Session` rows in one transaction. |

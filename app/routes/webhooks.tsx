@@ -58,7 +58,18 @@ export async function action({ request }: ActionFunctionArgs) {
       case "bulk-finish": {
         const gid = bulkOperationGidFromPayload(payload);
         if (gid) {
-          await completeExportByGid(shop, gid);
+          // Completing an export downloads the whole result and writes the CSV,
+          // which for a large catalogue takes longer than the 5 seconds Shopify
+          // waits for an answer; a slow answer counts as a failed delivery and
+          // is retried. Answer now and finish in the background. If this
+          // process dies first, the worker's export poller completes the job.
+          void completeExportByGid(shop, gid).catch((error: unknown) => {
+            logger.error("export completion from webhook failed", {
+              shop,
+              topic,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
         }
         logger.info("bulk operation finished webhook handled", { shop, topic });
         break;
