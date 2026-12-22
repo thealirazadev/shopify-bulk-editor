@@ -11,6 +11,7 @@ import type { GraphQLBody, WorkerAdmin } from "./throttle.server";
 let db: PrismaClient;
 let cleanup: () => Promise<void>;
 let completeExportJob: (typeof import("./export.server"))["completeExportJob"];
+let runExportStart: (typeof import("./export.server"))["runExportStart"];
 
 const JSONL = [
   JSON.stringify({
@@ -53,7 +54,7 @@ beforeAll(async () => {
   const setup = await setupTestDb();
   db = setup.db;
   cleanup = setup.cleanup;
-  ({ completeExportJob } = await import("./export.server"));
+  ({ completeExportJob, runExportStart } = await import("./export.server"));
 });
 
 afterAll(async () => {
@@ -225,5 +226,69 @@ describe("completeExportJob", () => {
     const finished = await db.job.findUnique({ where: { id: job.id } });
     expect(finished?.status).toBe("failed");
     expect(finished?.errorCode).toBe("UPSTREAM_ERROR");
+  });
+});
+
+// Answers StartExport with a new operation, and records every query it gets.
+function startAdmin(calls: string[], onStart?: () => Promise<void>): WorkerAdmin {
+  return {
+    graphql: async (query: string) => {
+      calls.push(query.includes("bulkOperationCancel") ? "cancel" : "start");
+      let data: unknown;
+      if (query.includes("bulkOperationCancel")) {
+        data = {
+          bulkOperationCancel: {
+            bulkOperation: { id: "gid://op/9", status: "CANCELING" },
+            userErrors: [],
+          },
+        };
+      } else {
+        await onStart?.();
+        data = {
+          bulkOperationRunQuery: {
+            bulkOperation: { id: "gid://op/9", status: "CREATED" },
+            userErrors: [],
+          },
+        };
+      }
+      const body = { data, ...COST } as GraphQLBody;
+      return { json: async () => body };
+    },
+  };
+}
+
+describe("runExportStart", () => {
+  it("records the operation and moves the job to running", async () => {
+    const job = await db.job.create({
+      data: { shop: "test.myshopify.com", type: "export", status: "queued" },
+    });
+    const calls: string[] = [];
+
+    await runExportStart(job, startAdmin(calls), createThrottler());
+
+    const started = await db.job.findUnique({ where: { id: job.id } });
+    expect(started?.status).toBe("running");
+    expect(started?.bulkOperationGid).toBe("gid://op/9");
+    expect(calls).toEqual(["start"]);
+  });
+
+  it("cancels the operation it started when the job was canceled meanwhile", async () => {
+    const job = await db.job.create({
+      data: { shop: "test.myshopify.com", type: "export", status: "queued" },
+    });
+    const calls: string[] = [];
+
+    await runExportStart(
+      job,
+      startAdmin(calls, async () => {
+        await db.job.update({ where: { id: job.id }, data: { status: "canceled" } });
+      }),
+      createThrottler(),
+    );
+
+    const after = await db.job.findUnique({ where: { id: job.id } });
+    expect(after?.status).toBe("canceled");
+    expect(after?.bulkOperationGid).toBeNull();
+    expect(calls).toEqual(["start", "cancel"]);
   });
 });

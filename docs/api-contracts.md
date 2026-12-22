@@ -179,7 +179,7 @@ Renders by job status: `draft` → edit-set builder; `staging` → progress (pol
 
 ### `POST /app/jobs/:id` - intents
 - `undo` - Valid only when `canUndo`. Creates a new `Job` (`type: "undo"`, `undoOfJobId: :id`, `status: "staging"`); items are computed from the original's `applied` items with before/after inverted, plus, for a `failed` item whose first writes landed, just those writes. Redirects to `/app/edits/:newId` for preview. Errors: `CONFLICT` with a reason (`"A newer job has been applied"`, `"This job was already undone"`).
-- `cancel` - Valid from `queued`/`running`. Sets `canceled`; a running worker stops at the next item boundary (already-applied items stay applied and remain undoable). Returns `{ "ok": true }`.
+- `cancel` - Valid from `queued`/`running`. Sets `canceled`; a running worker stops at the next item boundary (already-applied items stay applied and remain undoable). For an export, the bulk query is also canceled at Shopify (`bulkOperationCancel`, best effort), because a shop runs one bulk query at a time and the next export would otherwise be refused until it finished. Returns `{ "ok": true }`.
 
 ### `GET /app/jobs/:id/download` - `app.jobs.$id.download.tsx`
 Streams the export CSV (`Content-Type: text/csv`, attachment filename `products-export-<jobId>.csv`). `NOT_FOUND` until `resultPath` is set or after the 7-day retention cleanup.

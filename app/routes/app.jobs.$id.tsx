@@ -44,6 +44,9 @@ import {
 import { logger } from "~/lib/logger.server";
 import { parsePageParam } from "~/lib/pagination";
 import { authenticate } from "~/shopify.server";
+import { cancelBulkOperation } from "~/worker/export.server";
+import { createThrottler } from "~/worker/throttle.server";
+import type { WorkerAdmin } from "~/worker/throttle.server";
 
 const PAGE_SIZE = 50;
 const ACTIVE_STATUSES = ["staging", "queued", "running"];
@@ -120,7 +123,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
 }
 
 export async function action({ request, params }: ActionFunctionArgs) {
-  const { session } = await authenticate.admin(request);
+  const { admin, session } = await authenticate.admin(request);
   const requestId = newRequestId();
   const formData = await request.formData();
   const intent = String(formData.get("intent") ?? "");
@@ -144,7 +147,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         },
       }),
     };
-    await db.job.updateMany({
+    const canceled = await db.job.updateMany({
       where: { id: job.id, shop: session.shop, status: { in: ["queued", "running"] } },
       data: {
         status: "canceled",
@@ -153,6 +156,16 @@ export async function action({ request, params }: ActionFunctionArgs) {
         ...counts,
       },
     });
+    // A running export has a bulk query in progress at Shopify. Stop it too, or
+    // the next export is refused until this one finishes. A queued export that
+    // starts its query in the meantime cancels it itself (runExportStart).
+    if (canceled.count > 0 && job.type === "export" && job.bulkOperationGid) {
+      await cancelBulkOperation(admin as unknown as WorkerAdmin, createThrottler(), {
+        shop: session.shop,
+        jobId: job.id,
+        bulkOperationGid: job.bulkOperationGid,
+      });
+    }
     return { ok: true };
   }
 

@@ -61,6 +61,54 @@ interface StartExportData {
   };
 }
 
+const CANCEL_BULK_OPERATION = `#graphql
+  mutation CancelBulkOperation($id: ID!) {
+    bulkOperationCancel(id: $id) {
+      bulkOperation { id status }
+      userErrors { field message }
+    }
+  }
+`;
+
+interface CancelBulkOperationData {
+  bulkOperationCancel: {
+    bulkOperation: { id: string; status: string } | null;
+    userErrors: { field?: string[] | null; message: string }[];
+  };
+}
+
+// Ask Shopify to stop a bulk query this app no longer wants. A shop runs one
+// bulk query at a time, so an abandoned one would turn every new export away
+// as "already in progress" until it finished on its own, which for a large
+// catalogue takes many minutes. Best effort: an operation that already ended
+// answers with a user error, and nothing else depends on the outcome.
+export async function cancelBulkOperation(
+  admin: WorkerAdmin,
+  throttle: Throttler,
+  context: { shop: string; jobId: string; bulkOperationGid: string },
+): Promise<void> {
+  try {
+    const data = await runGraphql<CancelBulkOperationData>(
+      admin,
+      throttle,
+      "cancel_export",
+      CANCEL_BULK_OPERATION,
+      { id: context.bulkOperationGid },
+    );
+    const userError = data.bulkOperationCancel.userErrors[0]?.message;
+    if (userError) {
+      logger.info("bulk operation not canceled", { ...context, error: userError });
+    } else {
+      logger.info("bulk operation canceled", context);
+    }
+  } catch (error) {
+    logger.warn("bulk operation cancel failed", {
+      ...context,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 async function failExport(jobId: string, code: string, message: string): Promise<void> {
   await db.job.updateMany({
     where: { id: jobId, status: { in: ["queued", "running"] } },
@@ -102,7 +150,7 @@ export async function runExportStart(
     return;
   }
 
-  await db.job.updateMany({
+  const started = await db.job.updateMany({
     where: { id: job.id, status: "queued" },
     data: {
       status: "running",
@@ -111,6 +159,17 @@ export async function runExportStart(
       heartbeatAt: new Date(),
     },
   });
+  if (started.count === 0) {
+    // Canceled (or erased) while the mutation was in flight: no job will ever
+    // collect this operation, so stop it rather than leave it holding the
+    // shop's only bulk query slot.
+    await cancelBulkOperation(admin, throttle, {
+      shop: job.shop,
+      jobId: job.id,
+      bulkOperationGid: bulkOperation.id,
+    });
+    return;
+  }
   logger.info("export started", {
     shop: job.shop,
     jobId: job.id,
