@@ -717,6 +717,40 @@ describe("runApply (cancel)", () => {
     expect(finished?.processedCount).toBe(1);
   });
 
+  it("stops without finishing the job when another worker has taken it over", async () => {
+    const job = await db.job.create({
+      data: { shop: "test.myshopify.com", type: "edit", status: "running", totalItems: 2 },
+    });
+    const first = await seedPriceItem(job.id, "gid://p/53", "gid://v/53", "11.00");
+    const second = await seedPriceItem(job.id, "gid://p/54", "gid://v/54", "11.00");
+
+    // Another worker re-claims the job (its heartbeat looked stale) while the
+    // first item's mutation is in flight. This run must leave the job and the
+    // remaining items to it.
+    const takenOverAt = new Date(Date.now() + 60_000);
+    const base = makeAdmin({
+      "gid://p/53": { status: "ACTIVE", variants: [{ id: "gid://v/53", price: "10.00" }] },
+      "gid://p/54": { status: "ACTIVE", variants: [{ id: "gid://v/54", price: "10.00" }] },
+    });
+    const admin: WorkerAdmin = {
+      graphql: async (query, options) => {
+        const result = await base.graphql(query, options);
+        if (query.includes("UpdateVariantPrices")) {
+          await db.job.update({ where: { id: job.id }, data: { heartbeatAt: takenOverAt } });
+        }
+        return result;
+      },
+    };
+
+    await runApply(job, admin, createThrottler());
+
+    expect((await db.jobItem.findUnique({ where: { id: first.id } }))?.status).toBe("applied");
+    expect((await db.jobItem.findUnique({ where: { id: second.id } }))?.status).toBe("pending");
+    const after = await db.job.findUnique({ where: { id: job.id } });
+    expect(after?.status).toBe("running");
+    expect(after?.heartbeatAt?.getTime()).toBe(takenOverAt.getTime());
+  });
+
   describe("products with more variants than one page", () => {
     const productGid = "gid://p/big";
     const live = Array.from({ length: 300 }, (_, index) => ({

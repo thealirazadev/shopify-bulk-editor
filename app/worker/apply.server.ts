@@ -438,27 +438,49 @@ async function computeCounts(jobId: string) {
   };
 }
 
-async function finalize(jobId: string): Promise<void> {
+async function finalize(jobId: string, beatAt: Date): Promise<boolean> {
   const counts = await computeCounts(jobId);
   const status = counts.failedCount > 0 ? "completed_with_errors" : "completed";
 
-  await db.job.updateMany({
-    where: { id: jobId, status: "running" },
+  const done = await db.job.updateMany({
+    where: { id: jobId, status: "running", heartbeatAt: beatAt },
     data: { ...counts, status, finishedAt: new Date(), heartbeatAt: null },
   });
+  return done.count > 0;
+}
+
+// A run that stopped before its last item: if it stopped because the job was
+// canceled, write the final counts from the items (the source of truth), since
+// per-item increments may have raced the cancel.
+async function stopEarly(job: Job): Promise<void> {
+  await db.job.updateMany({
+    where: { id: job.id, status: "canceled" },
+    data: await computeCounts(job.id),
+  });
+  logger.info("apply loop stopped early", { shop: job.shop, jobId: job.id });
 }
 
 // Apply a queued (or resumed running) job one product at a time. Only pending
 // items are processed, so a restart never re-applies an already-applied item.
+//
+// The claim on the job is its heartbeat, as in staging: every write below is
+// guarded on the value this run last wrote. A run whose job was re-claimed by
+// another worker (heartbeat stale for HEARTBEAT_STALE_MS) finds the value
+// changed and stops, instead of applying the same items alongside the new one.
 export async function runApply(job: Job, admin: WorkerAdmin, throttle: Throttler): Promise<void> {
-  await db.job.updateMany({
-    where: { id: job.id, status: { in: ["queued", "running"] } },
-    data: { status: "running", startedAt: job.startedAt ?? new Date(), heartbeatAt: new Date() },
+  let beatAt = new Date();
+  const started = await db.job.updateMany({
+    where: { id: job.id, status: { in: ["queued", "running"] }, heartbeatAt: job.heartbeatAt },
+    data: { status: "running", startedAt: job.startedAt ?? new Date(), heartbeatAt: beatAt },
   });
+  if (started.count === 0) {
+    await stopEarly(job);
+    return;
+  }
 
   // Seed live counts (includes staging-time skips and any resumed applies).
   await db.job.updateMany({
-    where: { id: job.id, status: "running" },
+    where: { id: job.id, status: "running", heartbeatAt: beatAt },
     data: await computeCounts(job.id),
   });
 
@@ -468,25 +490,25 @@ export async function runApply(job: Job, admin: WorkerAdmin, throttle: Throttler
   });
 
   for (const item of pending) {
-    const current = await db.job.findUnique({ where: { id: job.id }, select: { status: true } });
-    if (!current || current.status !== "running") {
-      // Canceled or interrupted: record final counts without changing status.
-      await db.job.updateMany({
-        where: { id: job.id, status: "canceled" },
-        data: await computeCounts(job.id),
-      });
-      logger.info("apply loop stopped early", { shop: job.shop, jobId: job.id });
+    // Canceled, or taken over by another worker: stop before the next item.
+    const held = await db.job.count({
+      where: { id: job.id, status: "running", heartbeatAt: beatAt },
+    });
+    if (held === 0) {
+      await stopEarly(job);
       return;
     }
 
     const outcome = await applyItem(job, item, admin, throttle);
-    // Guard the live-progress increment on the job still running: a cancel that
-    // lands while this item's mutation is in flight writes authoritative counts,
-    // and an unconditional increment on top of them would double-count the item.
-    await db.job.updateMany({
-      where: { id: job.id, status: "running" },
+    // Guard the live-progress increment on the job still running under this
+    // claim: a cancel that lands while this item's mutation is in flight writes
+    // authoritative counts, and an unconditional increment on top of them would
+    // double-count the item.
+    const beat = new Date();
+    const progressed = await db.job.updateMany({
+      where: { id: job.id, status: "running", heartbeatAt: beatAt },
       data: {
-        heartbeatAt: new Date(),
+        heartbeatAt: beat,
         processedCount: { increment: 1 },
         successCount: outcome === "applied" ? { increment: 1 } : undefined,
         failedCount: outcome === "failed" ? { increment: 1 } : undefined,
@@ -496,22 +518,15 @@ export async function runApply(job: Job, admin: WorkerAdmin, throttle: Throttler
             : undefined,
       },
     });
+    if (progressed.count > 0) beatAt = beat;
   }
 
-  // A cancel that lands during the final item never hits the in-loop stop check,
-  // so reconcile terminal counts from the items (the source of truth) rather than
-  // trusting the raced per-item increments.
-  const finalState = await db.job.findUnique({ where: { id: job.id }, select: { status: true } });
-  if (finalState?.status === "canceled") {
-    await db.job.updateMany({
-      where: { id: job.id, status: "canceled" },
-      data: await computeCounts(job.id),
-    });
-    logger.info("apply loop stopped early", { shop: job.shop, jobId: job.id });
+  // A cancel or takeover during the final item never hits the in-loop check;
+  // only the run that still holds the job finishes it.
+  if (!(await finalize(job.id, beatAt))) {
+    await stopEarly(job);
     return;
   }
-
-  await finalize(job.id);
 
   // A completed undo disables a second undo of its original job.
   if (job.type === "undo" && job.undoOfJobId) {

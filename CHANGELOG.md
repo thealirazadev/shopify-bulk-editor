@@ -55,6 +55,10 @@ No versioned release has been tagged yet; everything below is unreleased and dev
 
 ### Fixed
 
+- An apply, import or undo run whose job was re-claimed by another worker (its heartbeat looked
+  stale, for example after a long throttled item) kept applying the remaining items alongside the
+  new claimer and could finish the job under it. Apply now guards its heartbeat on the value it
+  last wrote, as staging does, and stops when the job is no longer its own.
 - A new edit job's filter is now validated on the server. A field the job could not use (a
   non-string value, an unknown status, a `collectionId` that is not a collection gid) used to be
   dropped or written into the search query as is, which could widen the edit or crash staging; the
