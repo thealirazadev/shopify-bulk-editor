@@ -31,6 +31,8 @@ Bulk machinery is still used where it fits: **export uses `bulkOperationRunQuery
 
 - Primary: the `bulk_operations/finish` webhook. The payload carries `admin_graphql_api_id` and `status`; the handler looks up the export job by `bulkOperationGid`, queries the `BulkOperation` node for its result `url`, downloads the JSONL, converts to CSV, and marks the job complete.
 - Fallback: the worker polls the `BulkOperation` node for every export job in `running` status every 15 seconds. Webhook and poller race safely - completion is guarded by a status transition (`running → completed` happens once; the loser sees a non-running job and does nothing).
+- The completer re-reads the job before downloading and again before the file lands, so the side that arrives second neither downloads the result again nor rewrites a file the first one recorded. The CSV is written to a temporary name and renamed into place, so `storage/exports/<jobId>.csv` is only ever absent or complete.
+- Canceling an export also cancels its bulk query at Shopify (`bulkOperationCancel`): a shop runs one bulk query at a time, so an abandoned one would turn new exports away until it finished.
 
 ### Cost-aware throttling
 
