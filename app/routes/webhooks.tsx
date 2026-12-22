@@ -63,7 +63,7 @@ export async function action({ request }: ActionFunctionArgs) {
           // waits for an answer; a slow answer counts as a failed delivery and
           // is retried. Answer now and finish in the background. If this
           // process dies first, the worker's export poller completes the job.
-          void completeExportByGid(shop, gid).catch((error: unknown) => {
+          completeExportByGid(shop, gid).catch((error: unknown) => {
             logger.error("export completion from webhook failed", {
               shop,
               topic,
