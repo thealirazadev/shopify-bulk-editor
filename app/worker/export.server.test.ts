@@ -1,4 +1,4 @@
-import { access, readFile, rm } from "node:fs/promises";
+import { access, readdir, readFile, rm } from "node:fs/promises";
 
 import type { PrismaClient } from "@prisma/client";
 import { parse } from "csv-parse/sync";
@@ -111,6 +111,57 @@ describe("completeExportJob", () => {
     expect(first?.status).toBe("completed");
     expect(second?.finishedAt?.getTime()).toBe(first?.finishedAt?.getTime());
     await rm(second!.resultPath!, { force: true });
+  });
+
+  it("leaves the winner's file alone when it loses the webhook/poller race", async () => {
+    const job = await db.job.create({
+      data: {
+        shop: "test.myshopify.com",
+        type: "export",
+        status: "running",
+        bulkOperationGid: "gid://op/1",
+      },
+    });
+    const admin = statusAdmin("COMPLETED", "https://example.test/result.jsonl");
+
+    await completeExportJob(job, admin, createThrottler(), async () => JSONL);
+    const path = `storage/exports/${job.id}.csv`;
+    const written = await readFile(path, "utf8");
+
+    // The other entry point still holds the snapshot taken while the job ran.
+    let downloads = 0;
+    await completeExportJob(job, admin, createThrottler(), async () => {
+      downloads += 1;
+      return "";
+    });
+
+    expect(downloads).toBe(0);
+    expect(await readFile(path, "utf8")).toBe(written);
+    await rm(path, { force: true });
+  });
+
+  it("leaves no temporary file behind", async () => {
+    const job = await db.job.create({
+      data: {
+        shop: "test.myshopify.com",
+        type: "export",
+        status: "running",
+        bulkOperationGid: "gid://op/1",
+      },
+    });
+
+    await completeExportJob(
+      job,
+      statusAdmin("COMPLETED", "https://example.test/result.jsonl"),
+      createThrottler(),
+      async () => JSONL,
+    );
+
+    const leftovers = (await readdir("storage/exports")).filter(
+      (name) => name.startsWith(job.id) && name !== `${job.id}.csv`,
+    );
+    expect(leftovers).toEqual([]);
+    await rm(`storage/exports/${job.id}.csv`, { force: true });
   });
 
   it("removes the file it wrote when the job stopped running meanwhile", async () => {

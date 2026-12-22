@@ -1,4 +1,5 @@
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 
 import type { Job } from "@prisma/client";
 
@@ -142,11 +143,26 @@ export async function completeExportJob(
     return;
   }
 
+  // The webhook and the poller can both get here for the same export. The one
+  // that arrives second must not download the result again, and above all must
+  // not rewrite the file the first one already recorded: a merchant could be
+  // downloading it at that moment.
+  if (!(await stillRunning(job.id))) return;
+
   const jsonl = operation.url ? await download(operation.url) : "";
   const csv = jsonlToCsv(jsonl);
   await mkdir(EXPORT_DIR, { recursive: true });
   const resultPath = exportFilePath(job.id);
-  await writeFile(resultPath, csv, "utf8");
+  // Write beside the final name and rename into place, so the file at
+  // resultPath is only ever absent or complete, never half written.
+  const tempPath = `${resultPath}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(tempPath, csv, "utf8");
+    if (!(await stillRunning(job.id))) return;
+    await rename(tempPath, resultPath);
+  } finally {
+    await rm(tempPath, { force: true });
+  }
 
   const done = await db.job.updateMany({
     where: { id: job.id, status: "running" },
@@ -166,6 +182,11 @@ export async function completeExportJob(
     // retention cleanup would never find it; remove it now.
     await rm(resultPath, { force: true });
   }
+}
+
+async function stillRunning(jobId: string): Promise<boolean> {
+  const current = await db.job.findUnique({ where: { id: jobId }, select: { status: true } });
+  return current?.status === "running";
 }
 
 // True when the job row still exists and records this file, i.e. a concurrent
