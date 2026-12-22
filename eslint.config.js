@@ -1,7 +1,7 @@
 import shopify from "@shopify/eslint-plugin";
 
 const config = [
-  { ignores: ["build/**", "node_modules/**", ".cache/**", "prisma/migrations/**"] },
+  { ignores: ["build/**", "coverage/**", "node_modules/**", ".cache/**", "prisma/migrations/**"] },
   ...shopify.configs.typescript,
   ...shopify.configs.react,
   ...shopify.configs.node,
