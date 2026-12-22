@@ -198,11 +198,8 @@ export async function action({ request }: ActionFunctionArgs) {
         new URLSearchParams([...formData.entries()].map(([key, value]) => [key, String(value)])),
       );
 
-      const existing = await db.savedFilter.findUnique({
-        where: { shop_name: { shop: session.shop, name } },
-      });
-      if (existing) {
-        return data(
+      const duplicate = () =>
+        data(
           {
             ok: false as const,
             error: apiError("INVALID_INPUT", "A filter with that name already exists.", requestId)
@@ -210,13 +207,23 @@ export async function action({ request }: ActionFunctionArgs) {
           },
           { status: 400 },
         );
-      }
 
-      const saved = await db.savedFilter.create({
-        data: { shop: session.shop, name, filterJson: JSON.stringify(toStore) },
+      const existing = await db.savedFilter.findUnique({
+        where: { shop_name: { shop: session.shop, name } },
       });
+      if (existing) return duplicate();
 
-      return { ok: true as const, savedFilterId: saved.id };
+      try {
+        const saved = await db.savedFilter.create({
+          data: { shop: session.shop, name, filterJson: JSON.stringify(toStore) },
+        });
+        return { ok: true as const, savedFilterId: saved.id };
+      } catch (error) {
+        // A concurrent save took the name between the check and the insert; the
+        // unique (shop, name) key turns that into the same answer as above.
+        if ((error as { code?: unknown } | null)?.code === "P2002") return duplicate();
+        throw error;
+      }
     }
 
     if (intent === "deleteFilter") {

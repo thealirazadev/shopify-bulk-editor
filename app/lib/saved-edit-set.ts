@@ -27,6 +27,13 @@ const NAME_ERROR = `Name must be 1 to ${EDIT_SET_NAME_MAX} characters.`;
 const DUPLICATE_ERROR = "An edit-set with that name already exists.";
 const NOT_FOUND_ERROR = "That edit-set was not found.";
 
+// The unique (shop, name) key, hit when another request saved or renamed a set
+// to the same name between the duplicate check and this write. Matched by code
+// so this module keeps its type-only Prisma import.
+function isDuplicateName(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === "P2002";
+}
+
 function cleanName(raw: string): string | null {
   const name = raw.trim();
   if (name.length < 1 || name.length > EDIT_SET_NAME_MAX) return null;
@@ -62,10 +69,15 @@ export async function saveEditSet(
   const existing = await db.savedEditSet.findUnique({ where: { shop_name: { shop, name } } });
   if (existing) return { ok: false, errors: [DUPLICATE_ERROR] };
 
-  const saved = await db.savedEditSet.create({
-    data: { shop, name, editSetJson: JSON.stringify(validation.editSet) },
-  });
-  return { ok: true, id: saved.id };
+  try {
+    const saved = await db.savedEditSet.create({
+      data: { shop, name, editSetJson: JSON.stringify(validation.editSet) },
+    });
+    return { ok: true, id: saved.id };
+  } catch (error) {
+    if (isDuplicateName(error)) return { ok: false, errors: [DUPLICATE_ERROR] };
+    throw error;
+  }
 }
 
 // Valid saved sets for a shop, newest change first. Unreadable rows are dropped
@@ -106,7 +118,13 @@ export async function renameEditSet(
   const clash = await db.savedEditSet.findUnique({ where: { shop_name: { shop, name } } });
   if (clash && clash.id !== id) return { ok: false, errors: [DUPLICATE_ERROR] };
 
-  const updated = await db.savedEditSet.updateMany({ where: { id, shop }, data: { name } });
+  let updated: { count: number };
+  try {
+    updated = await db.savedEditSet.updateMany({ where: { id, shop }, data: { name } });
+  } catch (error) {
+    if (isDuplicateName(error)) return { ok: false, errors: [DUPLICATE_ERROR] };
+    throw error;
+  }
   if (updated.count === 0) return { ok: false, errors: [NOT_FOUND_ERROR] };
   return { ok: true };
 }

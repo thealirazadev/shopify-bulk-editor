@@ -1,7 +1,7 @@
 // The product browser's loader (routes/app._index.tsx). Test files cannot live
 // in app/routes, where every module must be a route.
 
-import type { LoaderFunctionArgs } from "react-router";
+import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const graphql = vi.fn();
@@ -12,11 +12,15 @@ vi.mock("~/shopify.server", () => ({
   },
 }));
 
+const createFilter = vi.fn();
+
 vi.mock("~/db.server", () => ({
-  default: { savedFilter: { findMany: async () => [] } },
+  default: {
+    savedFilter: { findMany: async () => [], findUnique: async () => null, create: createFilter },
+  },
 }));
 
-const { loader } = await import("./routes/app._index");
+const { action, loader } = await import("./routes/app._index");
 
 function load(): Promise<unknown> {
   return loader({
@@ -47,5 +51,28 @@ describe("product browser loader", () => {
     const result = (await load()) as { error: { code: string } | null };
 
     expect(result.error?.code).toBe("UPSTREAM_ERROR");
+  });
+});
+
+describe("saving a filter", () => {
+  it("answers a duplicate name when a concurrent save took it first", async () => {
+    createFilter.mockRejectedValue(
+      Object.assign(new Error("Unique constraint"), { code: "P2002" }),
+    );
+    const body = new FormData();
+    body.set("intent", "saveFilter");
+    body.set("name", "Summer");
+
+    const result = (await action({
+      request: new Request("https://app.test/app", { method: "POST", body }),
+      params: {},
+      context: {},
+    } as unknown as ActionFunctionArgs)) as { init: { status: number }; data: unknown };
+
+    expect(result.init.status).toBe(400);
+    expect(result.data).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_INPUT", message: "A filter with that name already exists." },
+    });
   });
 });

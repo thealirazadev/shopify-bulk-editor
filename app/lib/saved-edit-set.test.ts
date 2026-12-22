@@ -81,6 +81,31 @@ describe("saved edit-set store", () => {
     expect((await saveEditSet(db, SHOP_B, "Dup", CONFIG)).ok).toBe(true);
   });
 
+  it("answers a duplicate, not an error, when a concurrent save takes the name first", async () => {
+    // The other request inserts between this one's duplicate check and its write.
+    const racing = {
+      savedEditSet: { ...db.savedEditSet, findUnique: async () => null },
+    } as unknown as PrismaClient;
+    expect((await saveEditSet(db, SHOP_A, "Raced", CONFIG)).ok).toBe(true);
+
+    const result = await saveEditSet(racing, SHOP_A, "Raced", CONFIG);
+
+    expect(result).toEqual({ ok: false, errors: ["An edit-set with that name already exists."] });
+  });
+
+  it("answers a duplicate when a concurrent rename takes the name first", async () => {
+    const racing = {
+      savedEditSet: { ...db.savedEditSet, findUnique: async () => null },
+    } as unknown as PrismaClient;
+    const target = await saveEditSet(db, SHOP_A, "RaceTarget", CONFIG);
+    expect((await saveEditSet(db, SHOP_A, "RaceTaken", CONFIG)).ok).toBe(true);
+    if (!target.ok) throw new Error("setup failed");
+
+    const result = await renameEditSet(racing, SHOP_A, target.id, "RaceTaken");
+
+    expect(result).toEqual({ ok: false, errors: ["An edit-set with that name already exists."] });
+  });
+
   it("refuses an empty or over-long name", async () => {
     expect((await saveEditSet(db, SHOP_A, "   ", CONFIG)).ok).toBe(false);
     expect((await saveEditSet(db, SHOP_A, "x".repeat(51), CONFIG)).ok).toBe(false);
