@@ -9,6 +9,7 @@ import { runStaging } from "./stage.server";
 import { createThrottler } from "./throttle.server";
 import type { WorkerAdmin } from "./throttle.server";
 
+import { exportFilePath } from "~/lib/export-files.server";
 import { unauthenticated } from "~/shopify.server";
 import { logger } from "~/lib/logger.server";
 import db from "~/db.server";
@@ -70,15 +71,17 @@ async function cleanup(): Promise<void> {
     },
   });
   for (const job of expired) {
-    if (job.resultPath) {
-      try {
-        await rm(job.resultPath, { force: true });
-      } catch (error) {
-        logger.warn("export file cleanup failed", {
-          jobId: job.id,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
+    // The path comes from the job id, as everywhere else that touches export
+    // files. If the delete fails the row keeps its resultPath, so the next
+    // cleanup tries again instead of forgetting a file still on disk.
+    try {
+      await rm(exportFilePath(job.id), { force: true });
+    } catch (error) {
+      logger.warn("export file cleanup failed", {
+        jobId: job.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      continue;
     }
     await db.job.update({ where: { id: job.id }, data: { resultPath: null } });
   }

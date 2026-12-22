@@ -1,8 +1,11 @@
-import { readFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
+import { Readable } from "node:stream";
 
 import type { LoaderFunctionArgs } from "react-router";
 
 import db from "~/db.server";
+import { exportFilePath } from "~/lib/export-files.server";
 import { logger } from "~/lib/logger.server";
 import { authenticate } from "~/shopify.server";
 
@@ -18,11 +21,18 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     throw new Response("Export not available.", { status: 404 });
   }
 
+  // The file is read from the path derived from the job id, the same one the
+  // export wrote and the cleanup deletes, rather than from the stored string.
+  // It is streamed: a large catalogue's CSV runs to tens of megabytes, and
+  // reading it whole into memory for every download is not needed.
+  const path = exportFilePath(job.id);
   try {
-    const content = await readFile(job.resultPath, "utf8");
-    return new Response(content, {
+    const { size } = await stat(path);
+    const body = Readable.toWeb(createReadStream(path)) as ReadableStream<Uint8Array>;
+    return new Response(body, {
       headers: {
         "Content-Type": "text/csv; charset=utf-8",
+        "Content-Length": String(size),
         "Content-Disposition": `attachment; filename="products-export-${job.id}.csv"`,
       },
     });
