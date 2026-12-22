@@ -105,7 +105,10 @@ describe("jsonlToCsv", () => {
         __parentId: "gid://shopify/Product/2",
       }),
     ].join("\n");
-    const rows = parse(jsonlToCsv(injected), { bom: true, columns: true }) as Record<string, string>[];
+    const rows = parse(jsonlToCsv(injected), { bom: true, columns: true }) as Record<
+      string,
+      string
+    >[];
     expect(rows[0].product_title).toBe("'=cmd()");
   });
 });
