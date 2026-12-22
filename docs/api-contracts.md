@@ -152,7 +152,8 @@ Discriminated by `intent` form field:
 - **Input:** `selectionJson`.
 - **Behavior:** Validates the selection, creates a `Job` (`type: "edit"`, `status: "draft"`).
 - **Success:** Redirect to `/app/edits/:id`.
-- **Errors:** `INVALID_INPUT` (empty selection), `LIMIT_EXCEEDED`.
+- **Errors:** `INVALID_INPUT` (empty selection, or a filter field that is set but invalid, such as a
+  `collectionId` that is not a collection gid; dropping it would widen the edit), `LIMIT_EXCEEDED`.
 
 ### `GET /app/edits/:id` - `app.edits.$id.tsx`
 Renders by job status: `draft` → edit-set builder; `staging` → progress (polls); `staged` → before/after preview with item pagination (`?page=`, 50 items/page, `?itemStatus=` filter); any applied/terminal status → redirect to `/app/jobs/:id`.

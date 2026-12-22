@@ -55,6 +55,10 @@ No versioned release has been tagged yet; everything below is unreleased and dev
 
 ### Fixed
 
+- A new edit job's filter is now validated on the server. A field the job could not use (a
+  non-string value, an unknown status, a `collectionId` that is not a collection gid) used to be
+  dropped or written into the search query as is, which could widen the edit or crash staging; the
+  request is now refused with `INVALID_INPUT`. Browse URLs ignore a malformed `collectionId`.
 - `npm run dev` works through the Shopify CLI tunnel: the Vite dev server now allows the
   `SHOPIFY_APP_URL` host instead of answering every tunneled request with "Blocked request".
 - A `bulk_operations/finish` delivery with an empty or non-object body is acknowledged instead of

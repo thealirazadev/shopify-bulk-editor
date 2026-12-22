@@ -12,6 +12,10 @@ export interface ProductFilter {
 }
 
 const STATUS_VALUES: ReadonlyArray<ProductStatus> = ["ACTIVE", "DRAFT", "ARCHIVED"];
+const FILTER_FIELDS = ["collectionId", "vendor", "tag", "status", "title"] as const;
+// compileFilter writes the id's last path segment into the query unquoted, so
+// anything but a collection gid could add search terms of its own.
+const COLLECTION_GID = /^gid:\/\/shopify\/Collection\/\d+$/;
 
 export function isProductStatus(value: string): value is ProductStatus {
   return (STATUS_VALUES as ReadonlyArray<string>).includes(value);
@@ -71,7 +75,7 @@ export function filterFromParams(params: URLSearchParams): ProductFilter {
   const status = params.get("status");
   const title = params.get("title");
 
-  if (collectionId) filter.collectionId = collectionId;
+  if (collectionId && COLLECTION_GID.test(collectionId)) filter.collectionId = collectionId;
   if (vendor) filter.vendor = vendor;
   if (tag) filter.tag = tag;
   if (status && isProductStatus(status)) filter.status = status;
@@ -106,7 +110,7 @@ export function parseSavedFilter(filterJson: string): ProductFilter | null {
   const vendor = text(record.vendor);
   const tag = text(record.tag);
   const title = text(record.title);
-  if (collectionId) filter.collectionId = collectionId;
+  if (collectionId && COLLECTION_GID.test(collectionId)) filter.collectionId = collectionId;
   if (vendor) filter.vendor = vendor;
   if (tag) filter.tag = tag;
   if (title) filter.title = title;
@@ -114,4 +118,22 @@ export function parseSavedFilter(filterJson: string): ProductFilter | null {
     filter.status = record.status;
   }
   return filter;
+}
+
+// Read a filter the browser sent for a new job. Unlike parseSavedFilter, a
+// field that is set but invalid rejects the whole filter: dropping it would run
+// the job on more products than the merchant selected.
+export function filterFromInput(raw: unknown): ProductFilter | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const filter = parseSavedFilter(JSON.stringify(raw));
+  if (!filter) return null;
+
+  const record = raw as Record<string, unknown>;
+  const invalid = FILTER_FIELDS.some((field) => {
+    const value = record[field];
+    const unset =
+      value === undefined || value === null || (typeof value === "string" && !value.trim());
+    return !unset && filter[field] === undefined;
+  });
+  return invalid ? null : filter;
 }

@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { compileFilter, filterFromParams, isEmptyFilter, parseSavedFilter } from "./filters";
+import {
+  compileFilter,
+  filterFromInput,
+  filterFromParams,
+  isEmptyFilter,
+  parseSavedFilter,
+} from "./filters";
 
 describe("compileFilter", () => {
   it("compiles each field to its search term", () => {
@@ -64,6 +70,11 @@ describe("filterFromParams", () => {
     const params = new URLSearchParams({ status: "BOGUS" });
     expect(filterFromParams(params)).toEqual({});
   });
+
+  it("drops a collection id that is not a collection gid", () => {
+    const params = new URLSearchParams({ collectionId: "gid://shopify/Collection/42 OR tag:x" });
+    expect(filterFromParams(params)).toEqual({});
+  });
 });
 
 describe("isEmptyFilter", () => {
@@ -93,5 +104,33 @@ describe("parseSavedFilter", () => {
     expect(parseSavedFilter("null")).toBeNull();
     expect(parseSavedFilter("42")).toBeNull();
     expect(parseSavedFilter('"a string"')).toBeNull();
+  });
+});
+
+describe("filterFromInput", () => {
+  it("keeps a valid filter and ignores blank and unknown fields", () => {
+    expect(
+      filterFromInput({
+        collectionId: "gid://shopify/Collection/42",
+        vendor: "Acme",
+        tag: " ",
+        status: "DRAFT",
+        extra: 1,
+      }),
+    ).toEqual({ collectionId: "gid://shopify/Collection/42", vendor: "Acme", status: "DRAFT" });
+    expect(filterFromInput({})).toEqual({});
+  });
+
+  it("rejects a filter with a set field it cannot use, instead of widening it", () => {
+    expect(filterFromInput({ collectionId: "42 OR status:draft" })).toBeNull();
+    expect(filterFromInput({ vendor: 5 })).toBeNull();
+    expect(filterFromInput({ status: "BOGUS" })).toBeNull();
+    expect(filterFromInput({ title: ["shirt"] })).toBeNull();
+  });
+
+  it("rejects anything but an object", () => {
+    expect(filterFromInput(null)).toBeNull();
+    expect(filterFromInput("vendor:Acme")).toBeNull();
+    expect(filterFromInput([])).toBeNull();
   });
 });
