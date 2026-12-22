@@ -168,7 +168,7 @@ Renders by job status: `draft` → edit-set builder; `staging` → progress (pol
 - **GET:** upload form plus the CSV column reference.
 - **POST:** multipart form, field `file`. Limits: 5 MB, `.csv`, 5,000 data rows (`LIMIT_EXCEEDED` otherwise).
 - **Behavior:** Parses and validates every row (see CSV contract below); creates a `csv_import` job in `staging` (worker diffs valid rows against live values). Redirects to `/app/edits/:id` for the dry-run preview. A file whose SHA-256 matches an applied import for this shop still stages, but the preview shows a duplicate warning.
-- **Errors:** `INVALID_INPUT` (not CSV, missing required columns, zero data rows) with a message naming the problem.
+- **Errors:** `INVALID_INPUT` (not CSV, not UTF-8 text, missing required columns, zero data rows) with a message naming the problem.
 
 ### `GET /app/jobs` - `app.jobs._index.tsx`
 - **Query params:** `cursor`.

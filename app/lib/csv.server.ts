@@ -92,6 +92,18 @@ export function jsonlToCsv(jsonl: string): string {
   return stringify(records, { header: true, columns: CSV_COLUMNS as unknown as string[] });
 }
 
+// The upload's text, or null when it is not UTF-8. A lenient decode would turn
+// every byte of a Windows-1252 file (Excel's plain "CSV" format) that is not
+// valid UTF-8 into U+FFFD, and the import would then write those characters
+// into the store's tags. A leading BOM is dropped.
+export function decodeCsvUpload(bytes: ArrayBuffer | Uint8Array): string | null {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Import parsing and validation. Every row gets a precise `row N, column X`
 // message; valid rows aggregate into per-product targets (docs/api-contracts.md).

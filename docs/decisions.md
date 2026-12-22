@@ -134,6 +134,10 @@ is then parsed in memory. Hardening found these edge cases:
   having no editable columns.
 - A UTF-8 BOM does not break the header, because every header and cell is trimmed and `trim()`
   strips U+FEFF; this is covered by a regression test along with CR-only line endings.
+- The upload was decoded leniently, so a Windows-1252 file (Excel's plain "CSV" format) with an
+  accented tag came through with U+FFFD in place of each such character, and the import wrote
+  those into the store. A file that is not valid UTF-8 is now rejected with a message naming the
+  "CSV UTF-8" format.
 
 ## 10. Escape formula triggers on export
 

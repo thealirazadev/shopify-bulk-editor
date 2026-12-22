@@ -1,7 +1,13 @@
 import { parse } from "csv-parse/sync";
 import { describe, expect, it } from "vitest";
 
-import { escapeCsvCell, jsonlToCsv, parseImportCsv, unescapeCsvCell } from "./csv.server";
+import {
+  decodeCsvUpload,
+  escapeCsvCell,
+  jsonlToCsv,
+  parseImportCsv,
+  unescapeCsvCell,
+} from "./csv.server";
 
 describe("escapeCsvCell", () => {
   it("prefixes cells that could be read as a formula", () => {
@@ -97,6 +103,18 @@ describe("jsonlToCsv", () => {
     ].join("\n");
     const rows = parse(jsonlToCsv(injected), { columns: true }) as Record<string, string>[];
     expect(rows[0].product_title).toBe("'=cmd()");
+  });
+});
+
+describe("decodeCsvUpload", () => {
+  it("decodes UTF-8 and drops a leading BOM", () => {
+    const bytes = new TextEncoder().encode("\uFEFFtags\nCaf\u00e9");
+    expect(decodeCsvUpload(bytes)).toBe("tags\nCaf\u00e9");
+  });
+
+  it("refuses bytes that are not UTF-8 instead of replacing them", () => {
+    // "Caf\u00e9" as Windows-1252: 0xE9 alone is not valid UTF-8.
+    expect(decodeCsvUpload(new Uint8Array([0x43, 0x61, 0x66, 0xe9]))).toBeNull();
   });
 });
 

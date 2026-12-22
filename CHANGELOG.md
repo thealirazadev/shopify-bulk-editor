@@ -55,6 +55,9 @@ No versioned release has been tagged yet; everything below is unreleased and dev
 
 ### Fixed
 
+- A CSV import saved by Excel in its plain "CSV" format (Windows-1252) had every accented
+  character replaced with U+FFFD, and applying it wrote those characters into product tags. An
+  upload that is not UTF-8 text is now refused with a message saying to save it as "CSV UTF-8".
 - An apply, import or undo run whose job was re-claimed by another worker (its heartbeat looked
   stale, for example after a long throttled item) kept applying the remaining items alongside the
   new claimer and could finish the job under it. Apply now guards its heartbeat on the value it

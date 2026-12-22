@@ -20,7 +20,7 @@ import type { Snapshot } from "~/lib/edit-set";
 import { apiError, newRequestId } from "~/lib/errors";
 import { createImportJob } from "~/lib/import-job.server";
 import type { ImportJobItemInput } from "~/lib/import-job.server";
-import { parseImportCsv } from "~/lib/csv.server";
+import { decodeCsvUpload, parseImportCsv } from "~/lib/csv.server";
 import type { ImportProduct } from "~/lib/csv.server";
 import { logger } from "~/lib/logger.server";
 import { readMultipartForm, UploadTooLargeError } from "~/lib/upload.server";
@@ -67,8 +67,21 @@ export async function action({ request }: ActionFunctionArgs) {
         { status: 400 },
       );
     }
+    const text = decodeCsvUpload(await file.arrayBuffer());
+    if (text === null) {
+      return data(
+        {
+          error: apiError(
+            "INVALID_INPUT",
+            'The file is not UTF-8 text. In Excel, save it as "CSV UTF-8 (Comma delimited)".',
+            requestId,
+          ).error,
+        },
+        { status: 400 },
+      );
+    }
     fileName = file.name;
-    content = await file.text();
+    content = text;
   } catch (error) {
     logger.warn("csv upload rejected", {
       shop: session.shop,
